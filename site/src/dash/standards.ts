@@ -46,14 +46,14 @@ export function p95(values: readonly number[]): number | null {
 
 export type Mark = 'pass' | 'fail' | 'few' | 'none' | 'wait' | 'na'
 
-/** 판정 문구(본문 한국어 일반어) */
+/** 판정 문구(사이트 영어 하나 — 20261129 S4) */
 export const MARK_TEXT: Record<Mark, string> = {
-  pass: '기준 충족',
-  fail: '기준 미달',
-  few: '표본 부족',
-  none: '표준 기준 없음',
-  wait: '측정 전',
-  na: '측정 불가',
+  pass: 'Meets target',
+  fail: 'Below target',
+  few: 'Too few samples',
+  none: 'No standard target',
+  wait: 'Not measured yet',
+  na: 'Not measurable',
 }
 
 /** 상태 띠 표시 */

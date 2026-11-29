@@ -10,7 +10,7 @@ if (list) {
   for (const g of GAMES) {
     const card = g.ready ? el('a', 'card') : el('div', 'card off')
     if (card instanceof HTMLAnchorElement) card.href = `/play/${g.id}/`
-    card.append(el('strong', '', g.title), el('span', 'muted', g.line), el('span', 'tag', g.ready ? '시작' : '준비 중'))
+    card.append(el('strong', '', g.title), el('span', 'muted', g.line), el('span', 'tag', g.ready ? 'Play' : 'Coming soon'))
     if (!g.ready) card.setAttribute('aria-disabled', 'true')
     list.append(card)
   }

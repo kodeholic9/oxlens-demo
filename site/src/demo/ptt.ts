@@ -29,48 +29,48 @@ import { Tiles } from './tiles'
 type View = 'preparing' | 'idle' | 'listening' | 'requesting' | 'queued' | 'talking' | 'finishing' | 'releasing' | 'stopped' | 'full' | 'switching' | 'blocked'
 
 const LABEL: Record<View, string> = {
-  preparing: '마이크 준비 중',
-  idle: '말할 수 있음',
-  listening: '듣는 중',
-  requesting: '요청 중',
-  queued: '대기 중',
-  talking: '말하는 중',
-  finishing: '말하는 중 · 마무리',
-  releasing: '놓는 중',
-  stopped: '말할 수 없음 · 손을 떼고 다시 누르세요',
-  full: '통화 중 · full duplex',
-  switching: '바꾸는 중',
-  blocked: '마이크를 쓸 수 없음',
+  preparing: 'Preparing microphone',
+  idle: 'Ready to talk',
+  listening: 'Listening',
+  requesting: 'Requesting floor',
+  queued: 'Queued',
+  talking: 'Talking',
+  finishing: 'Talking · finishing',
+  releasing: 'Releasing',
+  stopped: "Can't talk · release and press again",
+  full: 'In a call · full duplex',
+  switching: 'Switching',
+  blocked: 'Microphone unavailable',
 }
 
 const BUTTON: Record<View, string> = {
-  preparing: '준비 중',
-  idle: '누르고 말하기',
-  listening: '누르면 대기',
-  requesting: '요청 중',
-  queued: '대기 중',
-  talking: '말하는 중',
-  finishing: '마무리 중',
-  releasing: '놓는 중',
-  stopped: '손을 떼세요',
-  full: '버튼 없이 말하기',
-  switching: '바꾸는 중',
-  blocked: '마이크 꺼짐',
+  preparing: 'Preparing',
+  idle: 'Hold to talk',
+  listening: 'Hold to queue',
+  requesting: 'Requesting',
+  queued: 'Queued',
+  talking: 'Talking',
+  finishing: 'Finishing',
+  releasing: 'Releasing',
+  stopped: 'Release the button',
+  full: 'Talk freely',
+  switching: 'Switching',
+  blocked: 'Mic off',
 }
 
 /** 끝난 이유 → 손이 아직 눌려 있을 때의 문구 */
 const STOPPED: Partial<Record<NonNullable<PttState['lastEnd']>, string>> = {
-  denied: '거절됨 · 손을 떼고 다시 누르세요',
-  revoked: '중단됨 · 손을 떼고 다시 누르세요',
-  no_response: '응답 없음 · 손을 떼고 다시 누르세요',
-  t132_expired: '차례가 지나감 · 손을 떼고 다시 누르세요',
-  arm_failed: '마이크 준비 실패 · 손을 떼고 다시 누르세요',
+  denied: 'Denied · release and press again',
+  revoked: 'Revoked · release and press again',
+  no_response: 'No response · release and press again',
+  t132_expired: 'Your turn expired · release and press again',
+  arm_failed: 'Microphone failed · release and press again',
 }
 
 const BOT_ERROR: Record<string, string> = {
-  bot_unreachable: '에코 봇을 시작하지 못했습니다. 잠시 뒤 다시 시도해 주세요.',
-  bot_failed: '에코 봇을 시작하지 못했습니다. 잠시 뒤 다시 시도해 주세요.',
-  bot_busy: '지금은 에코 봇을 이용하는 분이 많습니다. 잠시 뒤 다시 시도해 주세요.',
+  bot_unreachable: "Couldn't start the echo bot. Please try again in a moment.",
+  bot_failed: "Couldn't start the echo bot. Please try again in a moment.",
+  bot_busy: 'The echo bot is busy right now. Please try again in a moment.',
 }
 
 const LATE_POLL_MS = 20
@@ -82,7 +82,7 @@ async function summonBot(code: string): Promise<void> {
   const r = await fetch('/bot', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ demo: 'ptt', code }) })
   if (r.ok) return
   const b = (await r.json().catch(() => ({}))) as { error?: string }
-  throw new Notice(BOT_ERROR[String(b.error)] ?? `에코 봇을 부르지 못했습니다 — ${String(b.error ?? r.status)}`)
+  throw new Notice(BOT_ERROR[String(b.error)] ?? `Couldn't call the echo bot — ${String(b.error ?? r.status)}`)
 }
 
 /** 진단 판(로컬)에서만 — 무전 버튼 · 상태 사건을 모아 3초마다 POST /diag(kind ptt-ui · .local/log/diag.jsonl). 진단 판이 아니면 아무것도 안 한다 */
@@ -128,8 +128,8 @@ function ptt(j: Joined): () => void {
 
   const box = el('section', 'radio')
   const now = el('p', 'radio-now')
-  const nowName = el('strong', '', '없음')
-  now.append('지금 말하는 사람 ', nowName)
+  const nowName = el('strong', '', 'nobody')
+  now.append('Talking now: ', nowName)
   const state = el('p', 'radio-state', LABEL.preparing)
   state.setAttribute('aria-live', 'polite')
   const btn = el('button', 'ptt-big', BUTTON.preparing)
@@ -138,18 +138,18 @@ function ptt(j: Joined): () => void {
 
   const modes = el('div', 'segs')
   modes.setAttribute('role', 'group')
-  modes.setAttribute('aria-label', '말하기 방식')
-  const halfBtn = seg('half duplex', '버튼을 누르는 동안 말하기')
-  const fullBtn = seg('full duplex', '버튼 없이 서로 말하기')
+  modes.setAttribute('aria-label', 'Talk mode')
+  const halfBtn = seg('half duplex', 'Talk while holding the button')
+  const fullBtn = seg('full duplex', 'Talk freely, like a phone call')
   modes.append(halfBtn, fullBtn)
 
   const tools = el('div', 'radio-tools')
-  const muteBtn = el('button', '', '마이크 끄기')
+  const muteBtn = el('button', '', 'Mute mic')
   muteBtn.type = 'button'
   muteBtn.hidden = true
-  const camBtn = el('button', '', '영상 켜기')
+  const camBtn = el('button', '', 'Turn on video')
   camBtn.type = 'button'
-  const botBtn = el('button', '', '에코 봇 부르기')
+  const botBtn = el('button', '', 'Call echo bot')
   botBtn.type = 'button'
   tools.append(muteBtn, camBtn, botBtn)
 
@@ -157,9 +157,9 @@ function ptt(j: Joined): () => void {
   talkers.hidden = true
   const grant = el('p', 'muted radio-grant')
   grant.hidden = true
-  const sound = el('p', 'echo-sound', '소리가 꺼져 있습니다. 화면을 한 번 눌러 주세요.')
+  const sound = el('p', 'echo-sound', 'Sound is off. Tap the screen once to turn it on.')
   sound.hidden = true
-  const hint = el('p', 'muted radio-hint', '혼자라면 에코 봇을 불러 보세요. 버튼을 누르고 말한 것을 봇이 그대로 되돌려 줍니다.')
+  const hint = el('p', 'muted radio-hint', 'On your own? Call the echo bot. It plays back whatever you say while holding the button.')
   const err = el('p', 'error')
   err.setAttribute('role', 'alert')
   err.hidden = true
@@ -219,10 +219,10 @@ function ptt(j: Joined): () => void {
     const v = view()
     const s: PttState = floor.state
     let label = LABEL[v]
-    if (v === 'queued') label = s.acceptPending ? '차례가 왔습니다 · 다시 누르세요' : `대기 중${s.queue ? ` · ${s.queue.position}번째` : ''}`
-    if (v === 'full' && mic?.muted) label = '마이크 꺼짐 · full duplex'
-    if (v === 'releasing' && wantPress) label = '놓는 중 · 이어서 요청'
-    if (v === 'listening' && speaker) label = `듣는 중 · ${speaker}`
+    if (v === 'queued') label = s.acceptPending ? "It's your turn · press again" : `Queued${s.queue ? ` · #${s.queue.position}` : ''}`
+    if (v === 'full' && mic?.muted) label = 'Mic off · full duplex'
+    if (v === 'releasing' && wantPress) label = 'Releasing · will request again'
+    if (v === 'listening' && speaker) label = `Listening · ${speaker}`
     if (v === 'stopped' && s.lastEnd) label = STOPPED[s.lastEnd] ?? label
     state.textContent = label
     state.dataset['view'] = v
@@ -232,34 +232,34 @@ function ptt(j: Joined): () => void {
     btn.textContent = BUTTON[v]
     btn.disabled = v === 'preparing' || v === 'blocked' || v === 'full' || v === 'switching'
     btn.setAttribute('aria-pressed', String(v === 'talking'))
-    nowName.textContent = speaker === null ? '없음' : speaker === userId ? `${speaker} (나)` : speaker
+    nowName.textContent = speaker === null ? 'nobody' : speaker === userId ? `${speaker} (you)` : speaker
     now.dataset['on'] = String(speaker !== null)
     const d = mic?.duplex ?? 'half'
     halfBtn.setAttribute('aria-pressed', String(d === 'half'))
     fullBtn.setAttribute('aria-pressed', String(d === 'full'))
     halfBtn.disabled = fullBtn.disabled = !ready || !mic || switching
     muteBtn.hidden = d !== 'full'
-    muteBtn.textContent = mic?.muted ? '마이크 켜기' : '마이크 끄기'
+    muteBtn.textContent = mic?.muted ? 'Unmute mic' : 'Mute mic'
     muteBtn.setAttribute('aria-pressed', String(mic?.muted ?? false))
-    camBtn.textContent = cam ? '영상 끄기' : '영상 켜기'
+    camBtn.textContent = cam ? 'Turn off video' : 'Turn on video'
     camBtn.setAttribute('aria-pressed', String(cam !== null))
     camBtn.disabled = camBusy
     const botHere = room.participants.some((p) => p.participantType === 'bot')
-    botBtn.textContent = botHere ? '에코 봇이 있음' : '에코 봇 부르기'
+    botBtn.textContent = botHere ? 'Echo bot is here' : 'Call echo bot'
     botBtn.disabled = botBusy || botHere
   }
 
   /** full duplex 로 말하는 사람 — 살아 있는 개인 소리 트랙의 주인 */
   const drawTalkers = (): void => {
     const who = room.tracks.filter((t: RemoteTrack) => t.type === 'individual' && t.kind === 'audio' && t.active && t.userId).map((t) => t.userId as string)
-    if (mic?.duplex === 'full') who.unshift(`${userId} (나)`)
+    if (mic?.duplex === 'full') who.unshift(`${userId} (you)`)
     talkers.hidden = who.length === 0
-    talkers.textContent = `full duplex 로 말하는 사람 · ${[...new Set(who)].join(', ')}`
+    talkers.textContent = `Talking in full duplex: ${[...new Set(who)].join(', ')}`
   }
 
   const press = (): void => {
     pressPending = true
-    floor.press({ source: 'user' }).catch((e: unknown) => { pressPending = false; draw(); if (e instanceof OxLensError) fail(`말하기를 시작하지 못했습니다 — ${e.name}`) })
+    floor.press({ source: 'user' }).catch((e: unknown) => { pressPending = false; draw(); if (e instanceof OxLensError) fail(`Couldn't start talking — ${e.name}`) })
   }
   const down = (): void => {
     void client.media.startAudio().catch(() => undefined)
@@ -305,7 +305,7 @@ function ptt(j: Joined): () => void {
     try {
       await mic.setDuplex(d)
     } catch (e) {
-      fail(`말하기 방식을 바꾸지 못했습니다 — ${describe(e)}`)
+      fail(`Couldn't switch talk mode — ${describe(e)}`)
     } finally {
       switching = false
       draw()
@@ -315,7 +315,7 @@ function ptt(j: Joined): () => void {
 
   const toggleMute = async (): Promise<void> => {
     if (!mic) return
-    try { await mic.setMuted(!mic.muted) } catch (e) { fail(`마이크를 바꾸지 못했습니다 — ${describe(e)}`) }
+    try { await mic.setMuted(!mic.muted) } catch (e) { fail(`Couldn't change the microphone — ${describe(e)}`) }
     draw()
   }
 
@@ -340,8 +340,8 @@ function ptt(j: Joined): () => void {
       cam = null
       tiles.setLocal(null)
       fail(e instanceof OxLensError && e.category === 'device'
-        ? '카메라를 쓸 수 없습니다. 브라우저에서 이 사이트의 카메라 사용을 허용해 주세요.'
-        : `영상을 켜지 못했습니다 — ${describe(e)}`)
+        ? "Can't use the camera. Allow camera access for this site in your browser."
+        : `Couldn't turn on video — ${describe(e)}`)
     } finally {
       camBusy = false
       draw()
@@ -386,13 +386,13 @@ function ptt(j: Joined): () => void {
     if (e.userId !== null && e.userId !== userId && lateSpeakerAt === null) lateSpeakerAt = performance.now()
     draw()
   }))
-  offs.push(floor.on('denied', () => fail('지금은 말할 수 없습니다. 다른 사람이 말을 마친 뒤 다시 눌러 주세요.')))
+  offs.push(floor.on('denied', () => fail("You can't talk right now. Press again when the other person has finished.")))
   // 회수 — 손이 아직 눌려 있으면 holding 은 그대로 둔다(뗄 때까지 「손을 떼고 다시 누르세요」 · 뗌은 SDK 가 쉬는 상태라 아무 일도 안 한다)
-  offs.push(floor.on('revoked', () => { tail.cancel(); fail('말하기가 중단되었습니다. 다시 눌러 주세요.') }))
+  offs.push(floor.on('revoked', () => { tail.cancel(); fail('Your floor was revoked. Press again.') }))
   offs.push(floor.on('granted', () => fail(null)))
   offs.push(room.on('participants', () => draw()))
   offs.push(client.on('audioPlayback', (ok) => { sound.hidden = ok }))
-  offs.push(dash.onGrant((g) => { grant.hidden = false; grant.textContent = `말하기 허가까지 ${g.ms.toFixed(0)} ms${g.queued ? ' (차례 기다림 포함)' : ''}` }))
+  offs.push(dash.onGrant((g) => { grant.hidden = false; grant.textContent = `Floor grant ${g.ms.toFixed(0)} ms${g.queued ? ' (includes queue wait)' : ''}` }))
   tiles.follow(room, drawTalkers)
 
   // 늦은 호 진입 — 들어간 직후 남의 말이 이미 흐르고 있었으면 첫 패킷 도착까지를 잰다
@@ -429,8 +429,8 @@ function ptt(j: Joined): () => void {
       blocked = true
       draw()
       fail(e instanceof OxLensError && e.category === 'device'
-        ? '마이크를 쓸 수 없습니다. 브라우저에서 이 사이트의 마이크 사용을 허용한 뒤 다시 들어와 주세요.'
-        : `마이크를 준비하지 못했습니다 — ${describe(e)}`)
+        ? "Can't use the microphone. Allow microphone access for this site in your browser, then join again."
+        : `Couldn't prepare the microphone — ${describe(e)}`)
     })
   draw()
 

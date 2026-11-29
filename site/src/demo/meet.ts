@@ -18,14 +18,14 @@ function chatPanel(j: Joined): { root: HTMLElement; close(): void } {
   const chat = client.chat
   const space = ticket.roomId
   const root = el('section', 'chat')
-  root.append(el('h2', '', '채팅'))
+  root.append(el('h2', '', 'Chat'))
   const list = el('ol', 'chat-list')
   list.setAttribute('aria-live', 'polite')
   const form = el('form', 'chat-form')
   const input = el('input')
-  input.name = 'text'; input.maxLength = 500; input.placeholder = '메시지 입력'; input.setAttribute('autocomplete', 'off')
-  input.setAttribute('aria-label', '메시지')
-  const send = el('button', 'primary', '보내기')
+  input.name = 'text'; input.maxLength = 500; input.placeholder = 'Type a message'; input.setAttribute('autocomplete', 'off')
+  input.setAttribute('aria-label', 'Message')
+  const send = el('button', 'primary', 'Send')
   send.type = 'submit'
   form.append(input, send)
   const err = el('p', 'error')
@@ -39,9 +39,9 @@ function chatPanel(j: Joined): { root: HTMLElement; close(): void } {
     const shown = [...posts.values()].filter((m) => m.kind === undefined && !m.deleted).sort((a, b) => a.t - b.t)
     list.replaceChildren(...(shown.length ? shown.map((m) => {
       const li = el('li', m.userId === userId ? 'mine' : '')
-      li.append(el('span', 'chat-who', m.userId === userId ? '나' : m.userId), el('span', 'chat-text', m.content))
+      li.append(el('span', 'chat-who', m.userId === userId ? 'You' : m.userId), el('span', 'chat-text', m.content))
       return li
-    }) : [el('li', 'muted chat-empty', '아직 메시지가 없습니다')]))
+    }) : [el('li', 'muted chat-empty', 'No messages yet')]))
     if (stick) list.scrollTop = list.scrollHeight
   }
   const take = (msgs: readonly ChatMessage[]): void => { for (const m of msgs) if (m.spaceId === space) posts.set(m.msgId, m); draw() }
@@ -56,7 +56,7 @@ function chatPanel(j: Joined): { root: HTMLElement; close(): void } {
     if (!text) return
     input.value = ''
     fail(null)
-    chat.send(space, text).then((m) => take([m])).catch((e: unknown) => fail(`보내지 못했습니다 — ${e instanceof OxLensError ? e.name : String(e)}`))
+    chat.send(space, text).then((m) => take([m])).catch((e: unknown) => fail(`Couldn't send — ${e instanceof OxLensError ? e.name : String(e)}`))
   }
   form.addEventListener('submit', submit)
   draw()
@@ -66,7 +66,7 @@ function chatPanel(j: Joined): { root: HTMLElement; close(): void } {
       take(page.messages)
       await chat.catchup({ spaceId: space })
     } catch (e) {
-      fail(`채팅을 열지 못했습니다 — ${e instanceof OxLensError ? e.name : String(e)}`)
+      fail(`Couldn't open chat — ${e instanceof OxLensError ? e.name : String(e)}`)
     }
   })()
   return {
@@ -79,12 +79,12 @@ function meet(j: Joined): () => void {
   const { client, room, userId, slot } = j
   const tiles = new Tiles(userId, { keepEmpty: true })
   const tools = el('div', 'meet-tools')
-  const micBtn = el('button', '', '마이크 끄기')
+  const micBtn = el('button', '', 'Mute mic')
   micBtn.type = 'button'
-  const camBtn = el('button', '', '카메라 끄기')
+  const camBtn = el('button', '', 'Turn off camera')
   camBtn.type = 'button'
   tools.append(micBtn, camBtn)
-  const sound = el('p', 'echo-sound', '소리가 꺼져 있습니다. 화면을 한 번 눌러 주세요.')
+  const sound = el('p', 'echo-sound', 'Sound is off. Tap the screen once to turn it on.')
   sound.hidden = true
   const err = el('p', 'error')
   err.setAttribute('role', 'alert')
@@ -100,10 +100,10 @@ function meet(j: Joined): () => void {
   const fail = (text: string | null): void => { err.hidden = text === null; err.textContent = text ?? '' }
 
   const draw = (): void => {
-    micBtn.textContent = !mic ? '마이크 없음' : mic.muted ? '마이크 켜기' : '마이크 끄기'
+    micBtn.textContent = !mic ? 'No mic' : mic.muted ? 'Unmute mic' : 'Mute mic'
     micBtn.setAttribute('aria-pressed', String(mic?.muted ?? false))
     micBtn.disabled = !mic || busy
-    camBtn.textContent = !cam ? '카메라 없음' : cam.muted ? '카메라 켜기' : '카메라 끄기'
+    camBtn.textContent = !cam ? 'No camera' : cam.muted ? 'Turn on camera' : 'Turn off camera'
     camBtn.setAttribute('aria-pressed', String(cam?.muted ?? false))
     camBtn.disabled = !cam || busy
     tiles.setLocal(cam, { videoOff: cam?.muted ?? true, micOff: mic?.muted ?? true })
@@ -114,7 +114,7 @@ function meet(j: Joined): () => void {
     busy = true
     fail(null)
     draw()
-    try { await t.setMuted(!t.muted) } catch (e) { fail(`바꾸지 못했습니다 — ${e instanceof OxLensError ? e.name : String(e)}`) }
+    try { await t.setMuted(!t.muted) } catch (e) { fail(`Couldn't switch — ${e instanceof OxLensError ? e.name : String(e)}`) }
     busy = false
     draw()
   }
@@ -149,20 +149,20 @@ function meet(j: Joined): () => void {
   draw()
 
   const deviceText = (what: string, e: unknown): string => (e instanceof OxLensError && e.category === 'device'
-    ? `${what}를 쓸 수 없습니다. 브라우저에서 이 사이트의 ${what} 사용을 허용한 뒤 다시 들어와 주세요.`
-    : `${what}를 켜지 못했습니다 — ${e instanceof OxLensError ? e.name : String(e)}`)
+    ? `Can't use the ${what}. Allow ${what} access for this site in your browser, then join again.`
+    : `Couldn't turn on the ${what} — ${e instanceof OxLensError ? e.name : String(e)}`)
   void (async () => {
     const problems: string[] = []
     try {
       mic = await client.media.enableMicrophone(j.capture ? { capture: j.capture } : undefined)
       offs.push(mic.on('ended', () => { mic = null; draw() }))
-    } catch (e) { problems.push(deviceText('마이크', e)) }
+    } catch (e) { problems.push(deviceText('microphone', e)) }
     draw()
     try {
       cam = await client.media.enableCamera({ simulcast: true })
       void camSwitch.refresh()
       offs.push(cam.on('ended', () => { cam = null; void camSwitch.refresh(); draw() }))
-    } catch (e) { problems.push(deviceText('카메라', e)) }
+    } catch (e) { problems.push(deviceText('camera', e)) }
     draw()
     if (problems.length) fail(problems.join(' '))
   })()

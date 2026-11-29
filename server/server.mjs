@@ -66,7 +66,7 @@ const MOVED = { '/demo/video-echo': '/demo/echo/', '/demo/video-echo/': '/demo/e
 
 const MIME = {
   '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8',
-  '.json': 'application/json', '.map': 'application/json', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon',
+  '.json': 'application/json', '.map': 'application/json', '.svg': 'image/svg+xml', '.png': 'image/png', '.webp': 'image/webp', '.ico': 'image/x-icon',
   '.woff2': 'font/woff2', '.txt': 'text/plain; charset=utf-8',
 }
 
@@ -240,9 +240,9 @@ async function echoOgg(res, name) {
     const rows = await Promise.all(files.map(async (f) => ({ f, st: await stat(join(DIAG_OGG, f)) })))
     rows.sort((a, b) => b.st.mtimeMs - a.st.mtimeMs)
     const esc = (x) => x.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c])
-    const items = rows.slice(0, 50).map(({ f, st }) => `<li><div>${esc(f)} · ${Math.round(st.size / 1024)} KB · ${esc(st.mtime.toLocaleString('ko-KR'))}</div><audio controls preload="none" src="${esc(f)}"></audio></li>`).join('')
+    const items = rows.slice(0, 50).map(({ f, st }) => `<li><div>${esc(f)} · ${Math.round(st.size / 1024)} KB · ${esc(st.mtime.toLocaleString('en-US'))}</div><audio controls preload="none" src="${esc(f)}"></audio></li>`).join('')
     res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' })
-    return res.end(`<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Echo bot input</title><style>body{font-family:system-ui;margin:16px}li{margin:0 0 16px}audio{width:100%}</style><h1>Echo bot input (local diagnostics)</h1><p>봇이 되울림마다 받은 말 그대로 — 최근 것부터</p><ul>${items || '<li>아직 없다</li>'}</ul>`)
+    return res.end(`<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Echo bot input</title><style>body{font-family:system-ui;margin:16px}li{margin:0 0 16px}audio{width:100%}</style><h1>Echo bot input (local diagnostics)</h1><p>What the bot received for each echo, newest first</p><ul>${items || '<li>None yet</li>'}</ul>`)
   }
   if (!/^[a-z0-9-]+\.ogg$/.test(name)) return notFound(res)
   try {
@@ -274,7 +274,7 @@ async function serveStatic(res, pathname) {
   } catch {
     if (!existsSync(STATIC)) {
       res.writeHead(503, { 'Content-Type': 'text/plain; charset=utf-8' })
-      return res.end(`사이트 산출물이 없다 — 먼저 npm run build (${STATIC})`)
+      return res.end(`Site build not found — run npm run build first (${STATIC})`)
     }
     res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' }); res.end('not found')
   }
@@ -346,7 +346,7 @@ function proxyHttp(req, res) {
     res.writeHead(r.statusCode ?? 502, r.headers)
     r.pipe(res)
   })
-  up.on('error', (e) => { res.writeHead(502, { 'Content-Type': 'text/plain; charset=utf-8' }); res.end(`hub 에 못 닿는다: ${e.message}`) })
+  up.on('error', (e) => { res.writeHead(502, { 'Content-Type': 'text/plain; charset=utf-8' }); res.end(`Can't reach the hub: ${e.message}`) })
   req.pipe(up)
 }
 

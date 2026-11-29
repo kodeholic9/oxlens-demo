@@ -37,23 +37,23 @@ interface PendingTurn {
 type View = 'preparing' | 'idle' | 'requesting' | 'talking' | 'echoing' | 'blocked' | 'ended'
 
 const LABEL: Record<View, string> = {
-  preparing: '마이크 준비 중',
-  idle: '듣는 중',
-  requesting: '요청 중',
-  talking: '말하는 중',
-  echoing: '되돌려 주는 중',
-  blocked: '마이크를 쓸 수 없음',
-  ended: '에코 끝남',
+  preparing: 'Preparing microphone',
+  idle: 'Listening',
+  requesting: 'Requesting floor',
+  talking: 'Talking',
+  echoing: 'Playing back',
+  blocked: 'Microphone unavailable',
+  ended: 'Echo ended',
 }
 
 const BUTTON: Record<View, string> = {
-  preparing: '준비 중',
-  idle: '누르고 말하기',
-  requesting: '누르고 말하기',
-  talking: '말하는 중',
-  echoing: '듣는 중',
-  blocked: '마이크 꺼짐',
-  ended: '끝남',
+  preparing: 'Preparing',
+  idle: 'Hold to talk',
+  requesting: 'Hold to talk',
+  talking: 'Talking',
+  echoing: 'Listening',
+  blocked: 'Mic off',
+  ended: 'Ended',
 }
 
 interface Inbound {
@@ -85,18 +85,18 @@ function echo(j: Joined): () => void {
   const box = el('section', 'echo')
   const state = el('p', 'echo-state', LABEL.preparing)
   state.setAttribute('aria-live', 'polite')
-  const hint = el('p', 'muted echo-hint', '버튼을 누르고 있는 동안 말하고, 손을 떼면 봇이 들은 그대로 들려줍니다.')
+  const hint = el('p', 'muted echo-hint', 'Hold the button while you talk. Let go, and the bot plays back exactly what it heard.')
   const btn = el('button', 'ptt-big', BUTTON.preparing)
   btn.type = 'button'
   btn.disabled = true
   const sound = el('p', 'echo-sound')
   sound.hidden = true
-  sound.textContent = '소리가 꺼져 있습니다. 화면을 한 번 눌러 주세요.'
+  sound.textContent = 'Sound is off. Tap the screen once to turn it on.'
   const figs = el('dl', 'echo-figs')
   const grantV = el('dd', 'mono', '—')
   const returnV = el('dd', 'mono', '—')
-  figs.append(el('dt', '', '말하기 허가까지'), grantV, el('dt', '', '목소리가 돌아오기까지'), returnV)
-  const note = el('p', 'muted echo-note', '「목소리가 돌아오기까지」는 손을 뗀 때부터 돌아온 소리의 첫 패킷이 도착할 때까지입니다.')
+  figs.append(el('dt', '', 'Floor grant'), grantV, el('dt', '', 'Echo return'), returnV)
+  const note = el('p', 'muted echo-note', 'Echo return is the time from releasing the button to the first packet of the returned audio.')
   const err = el('p', 'error')
   err.hidden = true
   box.append(state, btn, sound, figs, note, hint, err)
@@ -104,16 +104,16 @@ function echo(j: Joined): () => void {
   const vTop = el('div', 'echo-video top')
   const vBelow = el('div', 'echo-video below')
   const camRow = el('div', 'echo-cam')
-  const camBtn = el('button', '', '카메라 켜기')
+  const camBtn = el('button', '', 'Turn on camera')
   camBtn.type = 'button'
   camBtn.setAttribute('aria-pressed', 'false')
-  const camNote = el('p', 'muted echo-cam-note', '켜면 내 카메라 영상이 SFU 를 거쳐 돌아오는 모습과 simulcast 층을 나란히 봅니다.')
+  const camNote = el('p', 'muted echo-cam-note', 'Turn it on to watch your camera video return through the SFU, next to its simulcast layers.')
   camRow.append(camBtn, camNote)
   slot.append(vTop, box, camRow, vBelow)
   let video: (() => Promise<void>) | null = null
   let camBusy = false
   const drawCam = (): void => {
-    camBtn.textContent = video ? '카메라 끄기' : '카메라 켜기'
+    camBtn.textContent = video ? 'Turn off camera' : 'Turn on camera'
     camBtn.setAttribute('aria-pressed', String(video !== null))
     camBtn.disabled = camBusy
     camNote.hidden = video !== null
@@ -169,7 +169,7 @@ function echo(j: Joined): () => void {
     if (!t) return
     const base = await inbound(t).catch(() => null)
     if (base === null) return
-    returnV.textContent = '재는 중…'
+    returnV.textContent = 'Measuring…'
     while (my === watch && performance.now() - t0 < RETURN_GIVE_UP_MS) {
       await new Promise((r) => setTimeout(r, RETURN_POLL_MS))
       const seenAt = performance.now()
@@ -195,7 +195,7 @@ function echo(j: Joined): () => void {
     accessMs = null
     fail(null)
     tail.start()
-    ptt.press({ source: 'user' }).catch((e: unknown) => { if (e instanceof OxLensError) fail(`말하기를 시작하지 못했습니다 — ${e.name}`) })
+    ptt.press({ source: 'user' }).catch((e: unknown) => { if (e instanceof OxLensError) fail(`Couldn't start talking — ${e.name}`) })
   }
   const up = (): void => {
     if (!holding) return
@@ -249,7 +249,7 @@ function echo(j: Joined): () => void {
     else if (p?.echoing) { pending = null; settle(p, abs()) }
     draw()
   }))
-  offs.push(ptt.on('denied', () => fail('지금은 말할 수 없습니다. 잠시 뒤 다시 눌러 주세요.')))
+  offs.push(ptt.on('denied', () => fail("You can't talk right now. Press again in a moment.")))
   // 봇은 머묾 상한(bots/echo `--max-stay`)이 차면 먼저 나간다 — 혼자 남은 것을 알린다
   offs.push(room.on('participants', (list) => {
     if (ticket.bot === undefined) return
@@ -257,13 +257,13 @@ function echo(j: Joined): () => void {
     if (botHere && !here) {
       ended = true
       if (holding) { holding = false; void ptt.release().catch(() => undefined) }
-      fail('에코 시간이 끝났습니다. 다시 해 보려면 나갔다가 다시 들어와 주세요.')
+      fail('Echo session ended. Leave and join again to try once more.')
     }
     botHere = here
     draw()
   }))
   offs.push(client.on('audioPlayback', (ok) => { sound.hidden = ok }))
-  offs.push(dash.onGrant((g) => { accessMs = g.queued ? null : g.ms; grantV.textContent = `${g.ms.toFixed(0)} ms${g.queued ? ' (차례 기다림 포함)' : ''}` }))
+  offs.push(dash.onGrant((g) => { accessMs = g.queued ? null : g.ms; grantV.textContent = `${g.ms.toFixed(0)} ms${g.queued ? ' (includes queue wait)' : ''}` }))
 
   ptt.enable(j.capture ? { capture: j.capture } : undefined)
     .then(() => { ready = true; draw() })
@@ -271,8 +271,8 @@ function echo(j: Joined): () => void {
       view = 'blocked'
       draw()
       fail(e instanceof OxLensError && e.category === 'device'
-        ? '마이크를 쓸 수 없습니다. 브라우저에서 이 사이트의 마이크 사용을 허용한 뒤 다시 들어와 주세요.'
-        : `마이크를 준비하지 못했습니다 — ${e instanceof OxLensError ? e.name : String(e)}`)
+        ? "Can't use the microphone. Allow microphone access for this site in your browser, then join again."
+        : `Couldn't prepare the microphone — ${e instanceof OxLensError ? e.name : String(e)}`)
     })
   draw()
   drawCam()

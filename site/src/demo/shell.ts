@@ -20,11 +20,11 @@ const ID_KEY = 'oxlens-demo.userId'
 const ID_CHARS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789'
 const CODE_KEY = (id: DemoId): string => `oxlens-demo.code.${id}`
 const USER_ID = /^[A-Z0-9]{3}$/
-const SESSION_STATE: Record<SessionState, string> = { disconnected: '연결 끊김', connecting: '연결 중', active: '연결됨', resuming: '재연결 중' }
-const MODE: Record<Participant['mode'], string> = { talk: '말하기', listen: '듣기' }
+const SESSION_STATE: Record<SessionState, string> = { disconnected: 'Disconnected', connecting: 'Connecting', active: 'Connected', resuming: 'Reconnecting' }
+const MODE: Record<Participant['mode'], string> = { talk: 'Talk', listen: 'Listen' }
 const CODE = /^[a-z0-9-]{1,32}$/
 /** 연결이 끝난 이유 → 상태 줄 일반어(모르는 것은 이름 그대로) */
-const CLOSED_REASON: Record<string, string> = { DUPLICATE_SESSION: '같은 이름으로 다른 곳에서 들어옴' }
+const CLOSED_REASON: Record<string, string> = { DUPLICATE_SESSION: 'same name joined elsewhere' }
 
 export interface Ticket {
   readonly token: string
@@ -68,9 +68,9 @@ export interface DemoHooks {
 
 /** 앱 서버가 알려 준 오류 코드 → 일반어 문구(그대로 보인다) */
 const TICKET_ERROR: Record<string, string> = {
-  bot_unreachable: '되돌려 줄 봇을 시작하지 못했습니다. 잠시 뒤 다시 시도해 주세요.',
-  bot_failed: '되돌려 줄 봇을 시작하지 못했습니다. 잠시 뒤 다시 시도해 주세요.',
-  bot_busy: '지금은 이용하는 분이 많아 시작할 수 없습니다. 잠시 뒤 다시 시도해 주세요.',
+  bot_unreachable: "Couldn't start the echo bot. Please try again in a moment.",
+  bot_failed: "Couldn't start the echo bot. Please try again in a moment.",
+  bot_busy: 'Too many people are using the demo right now. Please try again in a moment.',
 }
 
 /** 화면에 그대로 보일 문구를 든 오류 */
@@ -116,7 +116,7 @@ async function ticket(demo: DemoId, userId: string, code: string | null, refresh
   if (!r.ok) {
     const known = TICKET_ERROR[String(b['error'])]
     if (known) throw new Notice(known)
-    throw new Error(`토큰을 받지 못했습니다 — ${String(b['error'] ?? r.status)}`)
+    throw new Error(`Couldn't get an access token — ${String(b['error'] ?? r.status)}`)
   }
   const bot = typeof b['bot'] === 'string' ? b['bot'] : undefined
   const p = typeof b['peer'] === 'object' && b['peer'] !== null ? b['peer'] as Record<string, unknown> : null
@@ -137,16 +137,16 @@ function describe(e: unknown): string {
 export function mountDemo(id: DemoId, hooks: DemoHooks): void {
   mountChrome()
   const demo = DEMOS.find((d) => d.id === id) as Demo
-  document.title = `${demo.title} · OxLens 데모`
+  document.title = `${demo.title} · OxLENS demo`
   const main = document.getElementById('demo') ?? document.body
 
   const head = el('div', 'demo-head')
-  const back = el('a', 'back', '← 데모')
+  const back = el('a', 'back', '← Demos')
   back.href = '/demo/'
   head.append(back, el('h1', '', demo.title), el('p', 'muted', demo.line))
 
   const form = el('form', 'enter')
-  const nameLabel = el('label', '', '이름 · 영문 대문자와 숫자 3자')
+  const nameLabel = el('label', '', 'Name · 3 letters or digits')
   const name = el('input')
   name.name = 'userId'; name.required = true; name.maxLength = 3; name.minLength = 3; name.pattern = '[A-Z0-9]{3}'
   name.autocapitalize = 'characters'; name.spellcheck = false; name.setAttribute('autocomplete', 'off')
@@ -157,7 +157,7 @@ export function mountDemo(id: DemoId, hooks: DemoHooks): void {
   form.append(nameLabel)
   let codeInput: HTMLInputElement | null = null
   if (demo.room === 'shared') {
-    const codeLabel = el('label', '', '방 코드')
+    const codeLabel = el('label', '', 'Room code')
     codeInput = el('input')
     codeInput.name = 'code'; codeInput.required = true; codeInput.maxLength = 32
     codeInput.pattern = '[a-z0-9\\-]{1,32}'; codeInput.autocapitalize = 'off'; codeInput.spellcheck = false
@@ -186,19 +186,19 @@ export function mountDemo(id: DemoId, hooks: DemoHooks): void {
   const readAb = (): Ab => ({ dtx: abBoxes.dtx.checked, aec: abBoxes.aec.checked, ns: abBoxes.ns.checked, agc: abBoxes.agc.checked })
   void fetch('/diag/config').then((r) => { abBox.hidden = !r.ok }).catch(() => undefined)
   form.append(abBox)
-  const join = el('button', 'primary', '들어가기')
+  const join = el('button', 'primary', 'Join')
   join.type = 'submit'
   form.append(join)
 
   const live = el('section', 'live')
   live.hidden = true
-  const status = el('p', 'status mono', '연결 전')
+  const status = el('p', 'status mono', 'Not connected')
   const roster = el('ul', 'roster')
   const slot = el('div', 'demo-slot')
-  const leave = el('button', '', '나가기')
+  const leave = el('button', '', 'Leave')
   leave.type = 'button'
   const invite = demo.room === 'shared' ? new Invite() : null
-  live.append(status, ...(invite ? [invite.root] : []), slot, el('h2', '', '참가자'), roster, leave)
+  live.append(status, ...(invite ? [invite.root] : []), slot, el('h2', '', 'Participants'), roster, leave)
 
   const err = el('p', 'error')
   err.setAttribute('role', 'alert')
@@ -217,7 +217,7 @@ export function mountDemo(id: DemoId, hooks: DemoHooks): void {
 
   const showError = (text: string | null): void => { err.hidden = text === null; err.textContent = text ?? '' }
   const drawRoster = (list: readonly Participant[], me: string): void => {
-    roster.replaceChildren(...list.map((p) => el('li', '', `${p.userId}${p.userId === me ? ' (나)' : ''}${p.participantType === 'bot' ? ' (봇)' : ''} · ${MODE[p.mode]}`)))
+    roster.replaceChildren(...list.map((p) => el('li', '', `${p.userId}${p.userId === me ? ' (you)' : ''}${p.participantType === 'bot' ? ' (bot)' : ''} · ${MODE[p.mode]}`)))
   }
 
   const close = async (): Promise<void> => {
@@ -227,7 +227,7 @@ export function mountDemo(id: DemoId, hooks: DemoHooks): void {
     await c?.close().catch(() => undefined)
     dash.reset()
     live.hidden = true; form.hidden = false; join.disabled = false
-    status.textContent = '연결 전'
+    status.textContent = 'Not connected'
     roster.replaceChildren()
     slot.replaceChildren()
     invite?.clear()
@@ -249,14 +249,14 @@ export function mountDemo(id: DemoId, hooks: DemoHooks): void {
     }
     offs.push(dash.attach(c, STATS_INTERVAL_MS))
     offs.push(c.on('session', (s) => {
-      status.textContent = `${SESSION_STATE[s.state]}${s.recovering ? ' · 복구 중' : ''}${s.reason ? ` · ${CLOSED_REASON[s.reason.name] ?? s.reason.name}` : ''} · ${userId} · 방 ${t.code}`
+      status.textContent = `${SESSION_STATE[s.state]}${s.recovering ? ' · recovering' : ''}${s.reason ? ` · ${CLOSED_REASON[s.reason.name] ?? s.reason.name}` : ''} · ${userId} · room ${t.code}`
     }))
     offs.push(c.on('tokenRequired', () => { void refresh().catch((e: unknown) => showError(describe(e))) }))
     offs.push(c.on('closed', (e) => {
       if (e.retryable) return
       // 같은 이름으로 다른 곳(다른 탭 · 기기)에서 들어오면 서버가 앞 연결을 내보낸다 — 막지 않고 알린 뒤 입장 화면으로 돌린다
-      if (e.name === 'DUPLICATE_SESSION') { showError('같은 이름으로 다른 곳에서 들어와 이 화면의 연결이 끊겼습니다. 여기서 다시 쓰려면 다시 들어가 주세요(그러면 다른 곳의 연결이 끊깁니다).'); void close(); return }
-      showError(`연결이 끊겼습니다 — ${e.code} ${e.name}`)
+      if (e.name === 'DUPLICATE_SESSION') { showError('Someone joined with the same name elsewhere, so this page was disconnected. Join again to use it here (that will disconnect the other one).'); void close(); return }
+      showError(`Disconnected — ${e.code} ${e.name}`)
     }))
     try {
       await c.connect()
@@ -282,7 +282,7 @@ export function mountDemo(id: DemoId, hooks: DemoHooks): void {
     }
     drawRoster(r.participants, userId)
     offs.push(r.on('participants', (list) => drawRoster(list, userId)))
-    offs.push(r.on('forced', (e) => { showError(`방에서 퇴장되었습니다 — ${e.cause}`); void close() }))
+    offs.push(r.on('forced', (e) => { showError(`You were removed from the room — ${e.cause}`); void close() }))
     if (hooks.dash === 'echo' || hooks.dash === 'ptt') offs.push(dash.watchPtt(r.ptt))
     if (hooks.onJoined) offs.push(await hooks.onJoined({ client: c, room: r, userId, ticket: t, dash, slot, joinAt, renew: () => ticket(id, userId, t.code, demo.room === 'visitor'), ...(ab ? { capture: { echoCancellation: ab.aec, noiseSuppression: ab.ns, autoGainControl: ab.agc } } : {}) }))
   }
@@ -292,16 +292,16 @@ export function mountDemo(id: DemoId, hooks: DemoHooks): void {
     showError(null)
     const userId = name.value.trim().toUpperCase()
     const code = codeInput ? codeInput.value.trim() : null
-    if (!USER_ID.test(userId)) { showError('이름은 영문 대문자와 숫자 3자로 정합니다(예: A7K)'); return }
-    if (code !== null && !CODE.test(code)) { showError('방 코드는 영문 소문자 · 숫자 · - 로 32자까지 쓸 수 있습니다'); return }
+    if (!USER_ID.test(userId)) { showError('Name must be 3 uppercase letters or digits (e.g. A7K).'); return }
+    if (code !== null && !CODE.test(code)) { showError('Room code: lowercase letters, digits and -, up to 32 characters.'); return }
     tabSet(ID_KEY, userId)
     remember(ID_KEY, userId)
     if (code !== null) remember(CODE_KEY(id), code)
     join.disabled = true
     form.hidden = true; live.hidden = false
-    status.textContent = '들어가는 중…'
+    status.textContent = 'Joining…'
     enter(userId, code).catch(async (e: unknown) => {
-      showError(e instanceof Notice ? e.message : `입장하지 못했습니다 — ${describe(e)}`)
+      showError(e instanceof Notice ? e.message : `Couldn't join — ${describe(e)}`)
       await close()
     })
   })

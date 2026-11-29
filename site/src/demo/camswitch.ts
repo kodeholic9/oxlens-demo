@@ -49,8 +49,8 @@ export class CameraSwitch {
    */
   constructor(private readonly client: OxLensClient, private readonly cam: () => LocalTrack | null, private readonly switched: () => void, private readonly fail: (text: string | null) => void) {
     this.button.type = 'button'
-    this.button.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true" width="20" height="20"><path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" d="M4 8h3l2-3h6l2 3h3v11H4z M9.5 13a2.5 2.5 0 0 1 4.6-1.3M14.5 13a2.5 2.5 0 0 1-4.6 1.3M14.6 10.3v1.5h-1.5M9.4 15.7v-1.5h1.5"/></svg><span class="cam-switch-text">카메라 전환</span>'
-    this.button.setAttribute('aria-label', '카메라 전환')
+    this.button.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true" width="20" height="20"><path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" d="M4 8h3l2-3h6l2 3h3v11H4z M9.5 13a2.5 2.5 0 0 1 4.6-1.3M14.5 13a2.5 2.5 0 0 1-4.6 1.3M14.6 10.3v1.5h-1.5M9.4 15.7v-1.5h1.5"/></svg><span class="cam-switch-text">Switch camera</span>'
+    this.button.setAttribute('aria-label', 'Switch camera')
     this.button.hidden = true
     const click = (): void => { void this.flip() }
     this.button.addEventListener('click', click)
@@ -100,7 +100,7 @@ export class CameraSwitch {
         }
       }
     } catch (e) {
-      this.fail(`카메라를 바꾸지 못했습니다 — ${e instanceof OxLensError ? e.name : String(e)}`)
+      this.fail(`Couldn't switch camera — ${e instanceof OxLensError ? e.name : String(e)}`)
     }
     this.busy = false
     this.switched()

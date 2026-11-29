@@ -89,7 +89,7 @@ function percentileItem(std: Standard, short: string, values: readonly number[],
     label: std.label, short, std, mark,
     value: `p95 ${v.toFixed(0)} ${unit} · n = ${n}${n ? ` · latest ${(values[values.length - 1] as number).toFixed(0)} ${unit}` : ''}`,
     shortValue: `${v.toFixed(0)}${unit}`,
-    ...(mark === 'few' ? { note: `p95 판정은 ${P95_MIN_SAMPLES}회 이상부터 합니다(지금 ${n}회).` } : {}),
+    ...(mark === 'few' ? { note: `p95 is judged from ${P95_MIN_SAMPLES} samples (now ${n}).` } : {}),
   }
 }
 
@@ -138,8 +138,8 @@ export class Dash {
     const close = el('button', 'dash-close', 'Hide')
     close.type = 'button'
     head.append(el('h2', '', 'Measurements'), close)
-    const lede = el('p', 'muted dash-lede', '이 브라우저에서 잰 값입니다. 기준값은 공개 표준 문서의 수치이고, 기준이 없는 지표는 값만 보입니다.')
-    const otherHead = el('h3', 'dash-other', 'Other measurements · 표준 기준 없음')
+    const lede = el('p', 'muted dash-lede', 'Measured in this browser. Targets come from published standards; metrics without a standard target show the value only.')
+    const otherHead = el('h3', 'dash-other', 'Other measurements · no standard target')
     const refs = el('p', 'dash-refs muted')
     refs.textContent = 'Sources — 3GPP TS 22.179 V21.0.0 (MCPTT) §6.15 · ITU-T G.1010 (11/2001) Appendix I Table I.1'
     this.detail.append(head, lede, this.checks, this.graph, otherHead, this.other, this.note, refs)
@@ -317,7 +317,7 @@ export class Dash {
     const sum = (pick: (s: Sample) => number): number => last.reduce((a, s) => a + pick(s), 0)
     const maxOf = (pick: (s: Sample) => number | null): number | null =>
       last.reduce<number | null>((m, s) => { const v = pick(s); return v === null ? m : Math.max(m ?? v, v) }, null)
-    const access = (): Item => percentileItem(ACCESS, 'Access', this.grants.filter((g) => !g.queued).map((g) => g.ms), 'ms', '버튼을 누를 때마다 잽니다.')
+    const access = (): Item => percentileItem(ACCESS, 'Access', this.grants.filter((g) => !g.queued).map((g) => g.ms), 'ms', 'Measured on every button press.')
     const own = this.latestOwn()
     const ownSum = (pick: (s: Sample) => number): number => own.reduce((a, s) => a + pick(s), 0)
     const voice = (): Item => lossItem(VOICE_LOSS, 'Loss', {
@@ -330,7 +330,7 @@ export class Dash {
 
     if (this.kind === 'echo' && !hasVideo) return [access(), this.clipItem(), voice()]
     if (this.kind === 'ptt') {
-      const late = percentileItem(LATE_ENTRY, 'Late entry', this.late, 'ms', '다른 사람이 말하는 중에 들어올 때만 잽니다(들어가기 요청부터 그 말의 첫 소리까지).')
+      const late = percentileItem(LATE_ENTRY, 'Late entry', this.late, 'ms', 'Measured only when you join while someone is talking (from the join request to the first audio of that talk burst).')
       return [access(), late, voice(), ...(hasVideo ? [video()] : [])]
     }
     const w = maxOf((s) => s.recvW)
@@ -357,11 +357,11 @@ export class Dash {
     const std = CLIPPING
     const done = this.turns.filter((t): t is Turn & { clip: Clip } => t.clip !== null)
     if (!done.length) {
-      if (!this.turns.length) return { label: std.label, short: 'Clipping', std, mark: 'wait', value: '—', shortValue: '—', note: '말하고 손을 뗄 때마다, 보낸 말과 돌아온 말을 맞대어 잽니다.' }
+      if (!this.turns.length) return { label: std.label, short: 'Clipping', std, mark: 'wait', value: '—', shortValue: '—', note: 'Measured each time you talk and release, by comparing the speech you sent with the speech that came back.' }
       const why = this.turns[this.turns.length - 1]?.why
       return {
         label: std.label, short: 'Clipping', std, mark: 'na', value: '—', shortValue: '—',
-        note: why === 'no-frames' ? '이 브라우저에서는 보낸 · 돌아온 음성 프레임을 읽을 수 없어 잴 수 없습니다.' : '보낸 말과 돌아온 말을 맞대지 못했습니다.',
+        note: why === 'no-frames' ? "This browser can't read the sent and returned audio frames, so this can't be measured." : "Couldn't match the sent speech with the returned speech.",
       }
     }
     const lossy = done.filter((t) => t.clip.startLossMs > 0 || t.clip.endLossMs > 0)
@@ -372,7 +372,7 @@ export class Dash {
       label: std.label, short: 'Clipping', std, mark: lossy.length ? 'fail' : 'pass',
       value: `latest start ${latest.startLossMs} ms · end ${latest.endLossMs} ms · clipped ${lossy.length} of ${done.length}`,
       shortValue: `${worst}ms`,
-      note: `보낸 것은 이 브라우저의 인코더가 낸 음성 프레임입니다. 마이크 단에서 보내기 전에 잘린 말은 이 값에 들지 않습니다.${mid ? ` 중간에 빠진 프레임 ${mid}개.` : ''}`,
+      note: `Sent means the audio frames produced by this browser's encoder. Speech cut off at the microphone before sending is not counted.${mid ? ` ${mid} frame(s) missing in the middle.` : ''}`,
     }
   }
 
@@ -433,7 +433,7 @@ export class Dash {
     }
     if (!shown.length) {
       const tr = el('tr')
-      const td = el('td', 'muted', '말하고 손을 떼면 한 줄씩 쌓입니다')
+      const td = el('td', 'muted', 'A row is added each time you talk and release')
       td.colSpan = 5
       tr.append(td)
       table.append(tr)

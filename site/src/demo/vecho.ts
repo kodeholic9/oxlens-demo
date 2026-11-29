@@ -84,13 +84,13 @@ export function videoEcho(j: Joined, place: { readonly top: HTMLElement; readonl
 
   // 두 영상 — 좌: 내 카메라 미리보기 · 우: SFU 를 거쳐 돌아온 영상. 같은 칸 크기
   const mine = el('section', 'vecho-side mine')
-  const mineView = videoFrame('내 카메라 미리보기')
-  mineView.wait.textContent = '카메라를 켜는 중…'
-  mine.append(el('h2', '', '내 카메라'), mineView.box)
+  const mineView = videoFrame('My camera preview')
+  mineView.wait.textContent = 'Turning on camera…'
+  mine.append(el('h2', '', 'My camera'), mineView.box)
   const back = el('section', 'vecho-side back')
-  const backView = videoFrame('SFU 를 거쳐 돌아온 영상')
-  backView.wait.textContent = '돌아오는 영상을 기다리는 중…'
-  back.append(el('h2', '', '돌아온 영상'), backView.box)
+  const backView = videoFrame('Video returned through the SFU')
+  backView.wait.textContent = 'Waiting for the returned video…'
+  back.append(el('h2', '', 'Returned video'), backView.box)
   // 카메라 전환(폰 전면 ↔ 후면) — 미리보기 위. 영상 에코는 두 영상을 그대로 견주므로 전면이어도 반전하지 않는다
   const camSwitch = new CameraSwitch(client, () => cam, () => { if (cam) mineView.video.srcObject = new MediaStream([cam.mediaStreamTrack]) }, (text) => fail(text))
   mineView.box.append(camSwitch.button)
@@ -106,7 +106,7 @@ export function videoEcho(j: Joined, place: { readonly top: HTMLElement; readonl
   const recv = el('dl', 'kv vecho-recv')
   const seg = el('div', 'caps')
   seg.setAttribute('role', 'radiogroup')
-  seg.setAttribute('aria-label', '받을 층')
+  seg.setAttribute('aria-label', 'Receive layer')
   const capBtns = new Map<Cap, HTMLButtonElement>()
   for (const c of CAPS) {
     const b = el('button', '', CAP_TEXT[c])
@@ -116,13 +116,13 @@ export function videoEcho(j: Joined, place: { readonly top: HTMLElement; readonl
     capBtns.set(c, b)
     seg.append(b)
   }
-  const help = el('p', 'muted vecho-help', 'h · m · l 을 고르면 그 층까지만 받습니다. Auto 는 상한 없이 SFU 가 대역을 보고 고릅니다.')
+  const help = el('p', 'muted vecho-help', 'Pick h, m or l to cap the layer you receive. Auto lets the SFU choose from the available bandwidth.')
   const got = el('section', 'vecho-panel received')
-  got.append(el('h3', 'vecho-sub', '받을 층'), seg, help, el('h3', 'vecho-sub', 'Received'), recv)
+  got.append(el('h3', 'vecho-sub', 'Receive layer'), seg, help, el('h3', 'vecho-sub', 'Received'), recv)
 
   const grid = el('div', 'vecho')
   grid.append(mine, back)
-  const note = el('p', 'muted vecho-note', '왼쪽은 내 카메라, 오른쪽은 SFU 를 거쳐 돌아온 같은 영상입니다. 좌우 반전 없이 원본 비율 그대로 보입니다.')
+  const note = el('p', 'muted vecho-note', 'Left: your camera. Right: the same video after a round trip through the SFU. Both are shown unmirrored, in the original aspect ratio.')
   const detail = el('div', 'vecho-detail')
   detail.append(got, sent)
   const topHost = el('div', 'vecho-host')
@@ -177,7 +177,7 @@ export function videoEcho(j: Joined, place: { readonly top: HTMLElement; readonl
           el('td', '', r.fps === null ? '—' : r.fps.toFixed(0)), el('td', '', r.kbps === null ? '—' : r.kbps.toFixed(0)), el('td', '', r.limit ?? '—'))
         return tr
       })
-      : [(() => { const tr = el('tr'); const td = el('td', 'muted', cam ? '보내기 시작을 기다리는 중' : '—'); td.colSpan = 6; tr.append(td); return tr })()]
+      : [(() => { const tr = el('tr'); const td = el('td', 'muted', cam ? 'Waiting for sending to start' : '—'); td.colSpan = 6; tr.append(td); return tr })()]
     outTable.replaceChildren(head, ...body)
   }
 
@@ -217,7 +217,7 @@ export function videoEcho(j: Joined, place: { readonly top: HTMLElement; readonl
       cap = before
       switching = null
       switchText = '—'
-      fail(`층을 바꾸지 못했습니다 — ${e instanceof OxLensError ? e.name : String(e)}`)
+      fail(`Couldn't switch layer — ${e instanceof OxLensError ? e.name : String(e)}`)
       draw()
     })
   }
@@ -243,7 +243,7 @@ export function videoEcho(j: Joined, place: { readonly top: HTMLElement; readonl
     if (!t.active || !t.mediaStreamTrack) {
       t.detach(backView.video)
       backView.wait.hidden = false
-      backView.wait.textContent = '돌아오는 영상을 기다리는 중…'
+      backView.wait.textContent = 'Waiting for the returned video…'
       return
     }
     t.attach(backView.video)
@@ -261,7 +261,7 @@ export function videoEcho(j: Joined, place: { readonly top: HTMLElement; readonl
       t.detach(backView.video)
       back1 = null
       backView.wait.hidden = false
-      backView.wait.textContent = '돌아오는 영상을 기다리는 중…'
+      backView.wait.textContent = 'Waiting for the returned video…'
       draw()
     }))
     attachBack(t)
@@ -308,8 +308,8 @@ export function videoEcho(j: Joined, place: { readonly top: HTMLElement; readonl
   draw()
 
   const deviceText = (e: unknown): string => (e instanceof OxLensError && e.category === 'device'
-    ? '카메라를 쓸 수 없습니다. 브라우저에서 이 사이트의 카메라 사용을 허용한 뒤 다시 들어와 주세요.'
-    : `카메라를 켜지 못했습니다 — ${e instanceof OxLensError ? e.name : String(e)}`)
+    ? "Can't use the camera. Allow camera access for this site in your browser, then join again."
+    : `Couldn't turn on the camera — ${e instanceof OxLensError ? e.name : String(e)}`)
 
   // 이 클라이언트의 연결 · 받는 트랙은 계기판 말 앞뒤 손실 잼에서 뺀다(같은 되울림의 사본)
   const foreignTap = foreignClient(() => rxRoom ? rxRoom.tracks.map((t) => t.mediaStreamTrack) : [])
@@ -323,21 +323,21 @@ export function videoEcho(j: Joined, place: { readonly top: HTMLElement; readonl
       mineView.video.srcObject = new MediaStream([cam.mediaStreamTrack])
       mineView.wait.hidden = true
       void camSwitch.refresh()
-      offs.push(cam.on('ended', () => { cam = null; mineView.video.srcObject = null; mineView.wait.hidden = false; mineView.wait.textContent = '카메라가 꺼졌습니다'; void camSwitch.refresh(); draw() }))
+      offs.push(cam.on('ended', () => { cam = null; mineView.video.srcObject = null; mineView.wait.hidden = false; mineView.wait.textContent = 'Camera turned off'; void camSwitch.refresh(); draw() }))
     } catch (e) {
-      mineView.wait.textContent = '카메라 없음'
+      mineView.wait.textContent = 'No camera'
       fail(deviceText(e))
       return
     }
     // 받는 쪽 — 같은 방에 두 번째 참가자로 든다(듣기 · 발행 없음)
     const peer = ticket.peer
-    if (!peer) { fail('돌아오는 영상을 받을 준비를 하지 못했습니다 — 앱 서버가 받는 쪽 토큰을 주지 않았습니다'); return }
+    if (!peer) { fail("Couldn't set up the returned video — the app server sent no receiver token"); return }
     try {
       const c = createClient({ base: ticket.base, token: peer.token, statsIntervalMs: STATS_INTERVAL_MS, adaptiveStream: false })
       rx = c
       offs.push(dash.attachPeer(c))
       offs.push(c.on('tokenRequired', () => { void j.renew().then((n) => { if (n.peer) c.setToken(n.peer.token) }).catch(() => undefined) }))
-      offs.push(c.on('closed', (e) => { if (!e.retryable) fail(`돌아오는 영상의 연결이 끊겼습니다 — ${e.code} ${e.name}`) }))
+      offs.push(c.on('closed', (e) => { if (!e.retryable) fail(`Returned video disconnected — ${e.code} ${e.name}`) }))
       const r = await foreignTap.claim((async () => {
         try {
           await c.connect()
@@ -358,7 +358,7 @@ export function videoEcho(j: Joined, place: { readonly top: HTMLElement; readonl
       r.tracks.forEach(takeTrack)
       offs.push(r.on('track', takeTrack))
     } catch (e) {
-      fail(`돌아오는 영상을 받지 못했습니다 — ${e instanceof OxLensError ? `${e.code} ${e.name}` : String(e)}`)
+      fail(`Couldn't receive the returned video — ${e instanceof OxLensError ? `${e.code} ${e.name}` : String(e)}`)
     }
   })()
 

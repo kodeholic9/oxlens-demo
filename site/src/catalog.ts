@@ -9,13 +9,15 @@ export interface Demo {
   readonly line: string
   /** 'visitor' = 방문자마다 방 하나(앱 서버가 코드를 짓는다) · 'shared' = 방 코드를 나눠 같이 든다 */
   readonly room: 'visitor' | 'shared'
+  /** 아직 본체가 없는 자리 — 홈 카드에서 빼고 목록에는 「Coming soon」으로 */
+  readonly soon?: true
 }
 
 export const DEMOS: readonly Demo[] = [
-  { id: 'echo', title: '에코(음성 · 영상)', line: 'PTT 버튼을 누르고 말하면 내 목소리가 그대로 돌아오는 혼자 해 보기. 카메라를 켜면 내 영상이 SFU 를 거쳐 돌아오는 모습과 simulcast 층을 나란히 봅니다', room: 'visitor' },
-  { id: 'ptt', title: '음성무전', line: 'PTT 무전 · full/half duplex 전환 · 영상 켜고 끄기', room: 'shared' },
-  { id: 'meet', title: '화상회의', line: 'simulcast 화상회의 · 채팅', room: 'shared' },
-  { id: 'kkt', title: '쿵쿵따', line: '끝말잇기 + 리듬 게임 · AI 플레이어 참가', room: 'shared' },
+  { id: 'echo', title: 'Echo (voice · video)', line: 'Hold the talk button and speak — your voice comes right back. Turn on the camera to watch your own video return through the SFU, next to its simulcast layers.', room: 'visitor' },
+  { id: 'ptt', title: 'Push-to-talk', line: 'Push-to-talk voice · full/half duplex switch · video on and off', room: 'shared' },
+  { id: 'meet', title: 'Video meeting', line: 'Simulcast video meeting · chat', room: 'shared' },
+  { id: 'kkt', title: 'Kung-kung-tta', line: 'Word-chain rhythm game with an AI player', room: 'shared', soon: true },
 ]
 
 export interface Game {
@@ -27,8 +29,8 @@ export interface Game {
 }
 
 export const GAMES: readonly Game[] = [
-  { id: 'coin', title: '동전 키우기', line: '눌러서 동전을 키우는 게임', ready: false },
-  { id: '2048', title: '2048', line: '같은 숫자를 밀어 합치는 퍼즐', ready: false },
+  { id: 'coin', title: 'Coin Grower', line: 'Tap to grow your coin', ready: false },
+  { id: '2048', title: '2048', line: 'Slide and merge matching numbers', ready: false },
 ]
 
 export function demoPath(id: DemoId): string {

@@ -245,7 +245,7 @@ export class Tiles {
     face.setAttribute('aria-hidden', 'true')
     const cap = el('figcaption')
     const badges = el('span', 'tile-badges')
-    cap.append(el('span', 'tile-name', userId === this.me ? `${userId} (나)` : userId), badges)
+    cap.append(el('span', 'tile-name', userId === this.me ? `${userId} (you)` : userId), badges)
     box.append(bg, video, face, cap)
     const t: Tile = { box, video, bg, face, badges, remote: null, videoOff: true, micOff: false, waking: null, ar: this.lastAr.get(userId) ?? null, visible: false, wakes: 0, lost: false, wakingMuted: false }
     this.io?.observe(box)
@@ -330,10 +330,10 @@ export class Tiles {
     t.face.hidden = !off && !loading
     t.video.hidden = false
     const b: string[] = []
-    if (t.micOff) b.push('마이크 꺼짐')
-    if (off && this.opts.keepEmpty) b.push(t.lost ? '영상 없음' : '카메라 꺼짐')
+    if (t.micOff) b.push('Mic off')
+    if (off && this.opts.keepEmpty) b.push(t.lost ? 'No video' : 'Camera off')
     t.badges.textContent = b.join(' · ')
-    t.box.dataset['note'] = loading ? '영상 불러오는 중' : ''
+    t.box.dataset['note'] = loading ? 'Loading video' : ''
     t.box.dataset['track'] = t.remote?.id ?? t.waking?.id ?? ''
   }
 }

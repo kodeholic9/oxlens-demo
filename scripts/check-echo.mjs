@@ -225,8 +225,8 @@ for (const run of runs) {
 
     await page.goto(`${APP}/demo/echo/`)
     await page.click('form.enter button[type=submit]')
-    await state('듣는 중', 30_000)
-    const room = `echo-${(await page.textContent('.live .status')).match(/방 ([a-z0-9-]+)/)?.[1]}`
+    await state('Listening', 30_000)
+    const room = `echo-${(await page.textContent('.live .status')).match(/room ([a-z0-9-]+)/)?.[1]}`
     // 카메라를 켠 판 — 그 앞에 있던 연결(틀의 클라이언트)의 프레임만 센다. 수신 전용 클라이언트도 같은 되울림을 받는다
     let ownPcs = Infinity
     if (CAMERA) {
@@ -242,16 +242,16 @@ for (const run of runs) {
       await page.focus('.ptt-big')
       const pressAt = await now()
       await page.keyboard.down('Space')
-      await state('말하는 중')
+      await state('Talking')
       await page.waitForTimeout(sec * 1000)
       const liftAt = await now()
       await page.keyboard.up('Space')
       // 손을 뗀 뒤 말끝까지 더 보내고 놓는다(site/src/demo/tail.ts) — 실제 놓은 때는 「말하는 중」이 끝난 때
-      await page.waitForFunction(() => document.querySelector('.echo-state')?.textContent !== '말하는 중', null, { timeout: 5000, polling: 10 })
+      await page.waitForFunction(() => document.querySelector('.echo-state')?.textContent !== 'Talking', null, { timeout: 5000, polling: 10 })
       const releaseAt = await now()
       // 말소리 재료는 손을 뗀 때가 쉼 한가운데면 보낸 것이 없을 수 있다 — 되울림이 없으면 그 판은 건너뛴다
-      const echoed = await state('되돌려 주는 중', 20_000).then(() => true).catch(() => false)
-      if (echoed) await state('듣는 중', sec * 1000 + 20_000)
+      const echoed = await state('Playing back', 20_000).then(() => true).catch(() => false)
+      if (echoed) await state('Listening', sec * 1000 + 20_000)
       const idleAt = await now()
       await page.waitForTimeout(1000)
       const frames = await page.evaluate(() => window.__frames.splice(0))
@@ -299,7 +299,7 @@ for (const run of runs) {
       console.log(`  소리 내는 audio ${audible.length} · 소리 끈 audio ${silent.length}(수신 전용) · 돌아온 영상 FPS ${fps} — ${ok ? '통과' : '실패'}`, JSON.stringify(outs))
     }
     if (errors.length) { failed = true; console.log('콘솔 오류 —', errors) }
-    await page.click('.live button:has-text("나가기")').catch(() => undefined)
+    await page.click('.live button:has-text("Leave")').catch(() => undefined)
     await page.waitForTimeout(300)
   } catch (e) {
     failed = true

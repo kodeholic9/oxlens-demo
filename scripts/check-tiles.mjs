@@ -84,7 +84,7 @@ async function user(demo, code, name, { h = 812, portrait = false, video = false
   await page.fill('input[name=userId]', name)
   await page.click('form.enter button[type=submit]')
   if (video) {
-    const on = page.locator('.radio-tools button:has-text("영상 켜기")')
+    const on = page.locator('.radio-tools button:has-text("Turn on video")')
     await on.waitFor({ timeout: 20_000 })
     await on.click()
   }
@@ -92,7 +92,7 @@ async function user(demo, code, name, { h = 812, portrait = false, video = false
 }
 
 async function leave(list) {
-  for (const u of list) await u.page.click('.live > button:has-text("나가기")', { timeout: 3000 }).catch(() => undefined)
+  for (const u of list) await u.page.click('.live > button:has-text("Leave")', { timeout: 3000 }).catch(() => undefined)
   await sleep(300)
   for (const u of list) await u.ctx.close()
 }
@@ -154,7 +154,7 @@ const fmt = (t) => (t ? `${t.state}${t.note ? `(${t.note})` : ''}${t.badge ? `[$
   const off = await tile(c, subj)
   // 형상 전제 — 이 칸이 화면 밖이어야 이 길을 탄다(화면 문구가 늘어 칸이 올라오면 높이를 줄인다)
   ok('meet 늦게 듦: 형상 전제 — 받는 칸 하나가 화면 밖', !!off && !off.onScreen, fmt(off))
-  ok('meet 늦게 듦: 화면 밖 칸은 「영상 불러오는 중」', !!off && off.state === 'loading' && !off.badge.includes('카메라 꺼짐') && off.boxH > 0, fmt(off))
+  ok('meet 늦게 듦: 화면 밖 칸은 「영상 불러오는 중」', !!off && off.state === 'loading' && !off.badge.includes('Camera off') && off.boxH > 0, fmt(off))
   await into(subj)
   const back = await until(() => playing(c, subj))
   ok('meet 늦게 듦: 보이면 영상이 다시 돈다', !!back, fmt(back ?? (await tile(c, subj))))
@@ -176,10 +176,10 @@ const fmt = (t) => (t ? `${t.state}${t.note ? `(${t.note})` : ''}${t.badge ? `[$
   ok('meet 칸 모양 한 가지(375 = 3:4)', oneShape, boxes.map((b) => `${b.w}x${b.h}`).join(' '))
   const bgFill = await c.page.evaluate((w) => document.querySelector(`.tile[data-user="${w}"]`)?.dataset.fill ?? '', subj)
   ok('meet 세로 원본: 잘림 없음 · 흐린 바탕', !!shape && visible === 1 && shape.fit === 'contain' && bgFill === 'blur', `${fmt(shape)} · ${shape?.fit} · 보이는 몫 ${visible} · 바탕 ${bgFill || '없음'}`)
-  await a.page.click('.meet-tools button:has-text("카메라 끄기")')
-  const muted = await until(async () => { const t = await tile(c, A); return t?.state === 'off' && t.badge.includes('카메라 꺼짐') ? t : null })
+  await a.page.click('.meet-tools button:has-text("Turn off camera")')
+  const muted = await until(async () => { const t = await tile(c, A); return t?.state === 'off' && t.badge.includes('Camera off') ? t : null })
   ok('meet: 상대가 카메라를 끄면 「카메라 꺼짐」', !!muted, fmt(muted ?? (await tile(c, A))))
-  await a.page.click('.meet-tools button:has-text("카메라 켜기")')
+  await a.page.click('.meet-tools button:has-text("Turn on camera")')
   await into(A)
   const unmuted = await until(() => playing(c, A))
   ok('meet: 다시 켜면 돈다', !!unmuted, fmt(unmuted ?? (await tile(c, A))))
@@ -210,15 +210,15 @@ const fmt = (t) => (t ? `${t.state}${t.note ? `(${t.note})` : ''}${t.badge ? `[$
   const ready = await until(() => playing(c, A))
   ok('meet 끄고 켜기: 처음에 돈다', !!ready, fmt(ready ?? (await tile(c, A))))
   const before = await tile(c, A)
-  await a.page.click('.meet-tools button:has-text("카메라 끄기")')
+  await a.page.click('.meet-tools button:has-text("Turn off camera")')
   const offs = []
   for (let i = 0; i < 6; i++) { await sleep(500); offs.push(await tile(c, A)) }
-  const covered = offs.every((t) => t && t.state === 'off' && t.badge.includes('카메라 꺼짐') && t.cover && t.videoHidden === false)
+  const covered = offs.every((t) => t && t.state === 'off' && t.badge.includes('Camera off') && t.cover && t.videoHidden === false)
   ok('meet 끄고 켜기: 꺼짐 동안 「카메라 꺼짐」이 덮고 요소는 그대로', covered, fmt(offs.at(-1)))
   const same = offs.every((t) => t && t.track === before?.track && before.track !== '')
   ok('meet 끄고 켜기: 꺼짐 동안 줄을 내리지 않는다(같은 트랙)', same, offs.map((t) => t?.track.slice(0, 7)).join(' '))
   const t0 = Date.now()
-  await a.page.click('.meet-tools button:has-text("카메라 켜기")')
+  await a.page.click('.meet-tools button:has-text("Turn on camera")')
   let pictureMs = null
   while (Date.now() - t0 < WAIT_MS) {
     const t = await tile(c, A)

@@ -1,30 +1,117 @@
 <!doctype html>
-<html lang="ko">
+<html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>OxLens</title>
+<meta name="theme-color" content="#101216">
+<meta name="description" content="OxLENS is an open-source WebRTC SFU written in Rust, built for push-to-talk: standard floor control, multi-channel listening and video calls on the same mic.">
+<title>OxLENS — The WebRTC SFU built for push-to-talk</title>
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
 <script type="module" src="/src/home.ts"></script>
 </head>
 <body>
-<main class="page">
+<main class="page home">
   <section class="hero">
-    <p class="eyebrow">WebRTC SFU · PTT · 화상회의</p>
-    <h1>OxLens</h1>
-    <p class="lede">누르고 말하면, 바로 돌아옵니다.</p>
-    <a class="cta" href="/demo/echo/">눌러서 말해 보세요</a>
+    <img class="hero-logo" src="/src/img/logo.webp" width="640" height="252" alt="OxLENS">
+    <p class="eyebrow">Open-source Rust SFU · AGPL-3.0</p>
+    <h1>The WebRTC SFU built for push-to-talk.</h1>
+    <p class="lede">Standard floor control, multi-channel listening and video calls on the same mic — with chat, recording and AI agents in one server.</p>
+    <div class="hero-actions">
+      <a class="cta" href="/demo/echo/">Try the echo</a>
+      <a class="cta ghost" href="https://github.com/kodeholic9/oxlens-sfu" rel="noopener">GitHub</a>
+    </div>
   </section>
+
+  <section class="diffs" aria-label="What sets OxLENS apart">
+    <article class="diff">
+      <h2>Floor control inside the SFU</h2>
+      <p>3GPP TS 24.380 (MBCP) floor states, timers, queueing, pre-emption and permission flags run in the server. Floor messages travel over the WebRTC DataChannel, and the server holds back media from anyone without the floor.</p>
+    </article>
+    <article class="diff">
+      <h2>Many channels, one talk button</h2>
+      <p>Listen to several channels at once and switch the one you talk on — even when those channels are hosted on different servers.</p>
+    </article>
+    <article class="diff">
+      <h2>Duplex switch without renegotiation</h2>
+      <p>Move the same microphone between half-duplex push-to-talk and a full-duplex call. No SDP renegotiation, no republishing.</p>
+    </article>
+  </section>
+
   <section class="block" id="features">
-    <h2>제공 기능</h2>
+    <h2>Features</h2>
+    <div class="features">
+      <article class="feature">
+        <h3>Conferencing</h3>
+        <p>Simulcast (l/m/h) with temporal layers, TWCC and REMB bandwidth estimation, NACK/RTX and adaptive stream. Large rooms keep a fixed number of m-lines, so new participants don't grow everyone's SDP.</p>
+      </article>
+      <article class="feature">
+        <h3>Chat</h3>
+        <p>Persistent room chat with catch-up history and unread counts. Store it in memory, SQLite or PostgreSQL.</p>
+      </article>
+      <article class="feature">
+        <h3>Distributed</h3>
+        <p>Nodes form a cluster over oxmesh, and rooms are placed across nodes with rendezvous (HRW) hashing.</p>
+      </article>
+      <article class="feature">
+        <h3>AI agents</h3>
+        <p>An AI agent joins a room, takes the floor and talks back. Your app connects to a single WebSocket server. The AI bridge itself is closed-source.</p>
+      </article>
+      <article class="feature">
+        <h3>Recording</h3>
+        <p>Per-room audio and video recording to MCAP, exported to Ogg and MKV, plus a log of every push-to-talk burst.</p>
+      </article>
+      <article class="feature">
+        <h3>Integrations</h3>
+        <p>Webhook events, access control and room status queries for your own backend.</p>
+      </article>
+    </div>
   </section>
-  <section class="block" id="boasts">
-    <h2>특장점</h2>
-  </section>
-  <section class="block">
-    <h2>데모</h2>
+
+  <section class="block" id="demos">
+    <h2>Demos</h2>
     <div class="cards" id="homeDemos"></div>
-    <p><a href="/play/">게임 →</a></p>
+    <p><a href="/play/">Games →</a></p>
   </section>
+
+  <section class="block" id="built">
+    <h2>How it's built</h2>
+    <p class="motto">No fork. No framework. Just Rust and resolve.</p>
+    <ul class="points">
+      <li><strong>Spec first.</strong> The protocol, server and SDK specs are written before the code, and the server has been regenerated from them.</li>
+      <li><strong>Model-checked.</strong> TLA+ models of the spec run through TLC as a gate. The gate checks itself too: all 18 deliberately seeded faults must be caught.</li>
+      <li><strong>Three test layers.</strong> Unit tests, headless bot end-to-end tests, and live browser tests with Playwright.</li>
+      <li><strong>Capacity regression gate.</strong> Fan-out, meeting and push-to-talk load runs are compared against a baseline.</li>
+      <li><strong>Standard WebRTC underneath.</strong> ICE, DTLS-SRTP, RTP/RTCP and SCTP DataChannels.</li>
+    </ul>
+  </section>
+
+  <section class="block" id="platforms">
+    <h2>Platforms</h2>
+    <div class="features">
+      <article class="feature">
+        <h3>Web SDK</h3>
+        <p>TypeScript · Apache-2.0</p>
+      </article>
+      <article class="feature">
+        <h3>Server-side Rust SDK</h3>
+        <p>oxpeer · AGPL-3.0. Bots, recorders and AI agents join rooms as peers.</p>
+      </article>
+      <article class="feature">
+        <h3>Android SDK <span class="badge">Preview</span></h3>
+        <p>Native Android client.</p>
+      </article>
+    </div>
+  </section>
+
+  <section class="block" id="numbers">
+    <h2>Numbers</h2>
+    <p class="muted">Coming after Raspberry Pi 4 re-measurement.</p>
+  </section>
+
+  <footer class="foot muted">
+    <p>OxLENS · Server and oxpeer AGPL-3.0-only · Web SDK Apache-2.0 · <a href="https://github.com/kodeholic9/oxlens-sfu" rel="noopener">GitHub</a></p>
+  </footer>
 </main>
 </body>
 </html>

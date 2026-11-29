@@ -10,7 +10,7 @@ if (list) {
   for (const d of DEMOS) {
     const a = el('a', 'card')
     a.href = demoPath(d.id)
-    a.append(el('strong', '', d.title), el('span', 'muted', d.line), el('span', 'tag', d.room === 'visitor' ? '혼자 해 보기' : '방 코드로 함께'))
+    a.append(el('strong', '', d.title), el('span', 'muted', d.line), el('span', 'tag', d.soon ? 'Coming soon' : d.room === 'visitor' ? 'Solo' : 'Join with a room code'))
     list.append(a)
   }
 }

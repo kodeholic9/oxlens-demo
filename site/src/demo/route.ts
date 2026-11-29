@@ -14,10 +14,10 @@ import { el } from '../chrome'
 
 /** Chromium 이 내는 Android 경로 장치 이름 → 화면 문구(일반어) · 보이는 순서 */
 const ROUTES: readonly (readonly [string, string])[] = [
-  ['Speakerphone', '스피커'],
-  ['Headset earpiece', '수화부'],
-  ['Wired headset', '유선 이어폰'],
-  ['Bluetooth headset', '블루투스'],
+  ['Speakerphone', 'Speaker'],
+  ['Headset earpiece', 'Earpiece'],
+  ['Wired headset', 'Wired headset'],
+  ['Bluetooth headset', 'Bluetooth'],
   ['USB audio', 'USB'],
 ]
 const ROUTE_NAME = new Map(ROUTES)
@@ -38,7 +38,7 @@ export class AudioRoute {
 
   constructor(private readonly client: OxLensClient, private readonly note: RouteNote = () => undefined) {
     this.pick.setAttribute('role', 'radiogroup')
-    this.pick.setAttribute('aria-label', '소리 경로')
+    this.pick.setAttribute('aria-label', 'Audio route')
     this.err.hidden = true
     this.root.append(this.now, this.pick, this.err)
     this.root.hidden = true
@@ -90,7 +90,7 @@ export class AudioRoute {
       const after = this.mic()
       this.note({ ...why, to: id === null ? 'auto' : this.list.find((d) => d.deviceId === id)?.label ?? id.slice(0, 8), micBefore: before?.label ?? null, micAfter: after?.label ?? null, reacquired: before !== after })
     } catch (e) {
-      this.fail(`소리 경로를 바꾸지 못했습니다 — ${e instanceof OxLensError ? e.name : String(e)}`)
+      this.fail(`Couldn't change the audio route — ${e instanceof OxLensError ? e.name : String(e)}`)
       this.note({ ...why, failed: e instanceof OxLensError ? e.name : String(e) })
     }
     this.busy = false
@@ -104,7 +104,7 @@ export class AudioRoute {
     this.root.hidden = !m
     if (!m) return
     const name = ROUTE_NAME.get(m.label)
-    this.now.textContent = m.readyState === 'live' ? `마이크 · ${name ?? (m.label || '기본 장치')}` : '마이크 · 쉬는 중(말할 때 다시 켜집니다)'
+    this.now.textContent = m.readyState === 'live' ? `Mic · ${name ?? (m.label || 'default device')}` : 'Mic · idle (turns back on when you talk)'
   }
 
   private draw(): void {
@@ -112,8 +112,8 @@ export class AudioRoute {
     const routes = this.routes()
     this.pick.hidden = routes.length < 2
     if (this.pick.hidden) { this.pick.replaceChildren(); return }
-    const opts: [string, string][] = [['auto', '자동'], ...routes.map((d): [string, string] => [d.deviceId, ROUTE_NAME.get(d.label) ?? d.label])]
-    this.pick.replaceChildren(el('span', 'route-k', '소리 경로'), ...opts.map(([id, text]) => {
+    const opts: [string, string][] = [['auto', 'Auto'], ...routes.map((d): [string, string] => [d.deviceId, ROUTE_NAME.get(d.label) ?? d.label])]
+    this.pick.replaceChildren(el('span', 'route-k', 'Audio route'), ...opts.map(([id, text]) => {
       const b = el('button', '', text)
       b.type = 'button'
       b.setAttribute('role', 'radio')

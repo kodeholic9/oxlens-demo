@@ -10,18 +10,18 @@ export class Invite {
   private readonly code = el('span', 'mono')
   private readonly link = el('a', 'invite-link mono')
   private readonly qr = el('div', 'invite-qr')
-  private readonly share = el('button', '', '링크 보내기')
+  private readonly share = el('button', '', 'Share link')
   private readonly note = el('span', 'muted invite-note')
   private url = ''
 
   constructor() {
     const sum = el('summary')
-    sum.append('초대하기 · 방 코드 ', this.code)
+    sum.append('Invite · room code ', this.code)
     this.qr.setAttribute('role', 'img')
     this.share.type = 'button'
     const row = el('div', 'invite-row')
     row.append(this.share, this.note)
-    const hint = el('p', 'muted invite-hint', '같은 링크로 들어오거나 QR 을 휴대폰 카메라로 비추면 이 방에 들어옵니다.')
+    const hint = el('p', 'muted invite-hint', 'Open the same link, or scan the QR code with a phone camera, to join this room.')
     this.root.append(sum, this.qr, this.link, row, hint)
     this.root.hidden = true
     this.share.addEventListener('click', () => void this.send())
@@ -54,9 +54,9 @@ export class Invite {
     }
     try {
       await navigator.clipboard.writeText(this.url)
-      this.note.textContent = '링크를 복사했습니다'
+      this.note.textContent = 'Link copied'
     } catch {
-      this.note.textContent = '위 링크를 길게 눌러 복사해 주세요'
+      this.note.textContent = 'Long-press the link above to copy it'
     }
   }
 }
