@@ -250,7 +250,8 @@ function micSettings(): Record<string, unknown> | null {
   return null
 }
 
-function postRaw(rec: Record<string, unknown>): void {
+/** 진단 기록 한 줄 — 앱 서버 POST /diag(진단 판에서만 받는다) */
+export function postRaw(rec: Record<string, unknown>): void {
   void fetch('/diag', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(rec), keepalive: true }).catch(() => undefined)
 }
 

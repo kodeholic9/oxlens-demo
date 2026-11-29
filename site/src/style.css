@@ -300,6 +300,14 @@ a.card:hover { border-color: var(--accent); }
 .radio-state[data-view="full"] { color: var(--good); }
 .ptt-big[data-view="queued"] { background: var(--warn); }
 .ptt-big[data-view="full"] { background: var(--good); opacity: 0.85; }
+/* 무전 — 말끝 이어 보내는 중(실제로 보내는 중) · 놓는 중 · 손을 떼야 하는 끝 · 손가락이 누르고 있음(SDK 상태와 따로 · 테두리만) */
+.radio-state[data-view="finishing"] { color: var(--bad); }
+.radio-state[data-view="releasing"] { color: var(--muted); }
+.radio-state[data-view="stopped"] { color: var(--warn); }
+.ptt-big[data-view="finishing"] { background: var(--bad); opacity: 0.8; }
+.ptt-big[data-view="releasing"] { background: var(--muted); }
+.ptt-big[data-view="stopped"] { background: var(--warn); }
+.ptt-big[data-held="true"] { box-shadow: 0 0 0 6px color-mix(in srgb, var(--ink) 28%, transparent), 0 6px 18px rgb(0 0 0 / 0.18); }
 .segs { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin: 0 0 12px; }
 .seg { display: flex; flex-direction: column; justify-content: center; gap: 2px; padding: 8px; text-align: center; line-height: 1.25; min-width: 0; }
 .seg strong { font-size: 0.95rem; }

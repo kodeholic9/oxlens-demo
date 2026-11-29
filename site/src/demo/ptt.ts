@@ -9,14 +9,22 @@
 // 값은 SDK 공개 표면만 쓴다(room.ptt · client.media · LocalTrack · RemoteTrack).
 import { OxLensError, type LocalTrack, type PttState, type RemoteTrack } from '@oxlens/sdk'
 import { el } from '../chrome'
-import { noteTail } from '../diag/probe'
+import { noteTail, postRaw } from '../diag/probe'
 import { bindHold } from './hold'
 import { TailHold } from './tail'
 import { mountDemo, Notice, type Joined } from './shell'
 import { CameraSwitch } from './camswitch'
 import { Tiles } from './tiles'
 
-type View = 'preparing' | 'idle' | 'requesting' | 'queued' | 'talking' | 'full' | 'switching' | 'blocked'
+// 화면은 SDK 발언권 상태(PttState)를 그대로 보인다(상태를 숨기거나 앞질러 칠하지 않는다). 앱이 따로 든 사실은 둘뿐이고 따로 적는다:
+//   · 말끝 이어 보내기(tail) — SDK 는 has_permission 그대로라 실제로 보내는 중이다 → 「말하는 중 · 마무리」
+//   · 손가락이 버튼을 누르고 있는가(holding) — 버튼 테두리(data-held)로만 보인다. SDK 상태 글자를 바꾸지 않는다
+// 길마다(20261129 부장님 「버튼이랑 듣는중 상태가 안맞네」 진단):
+//   · 놓는 중(pending_release · 서버 확인까지 T100 500ms × 재전송)에 누르면 SDK 는 그 누름을 버린다(FLR.C.any.press_drop — 규격).
+//     전에는 이 상태를 「듣는 중」으로 칠하고 누름도 사라져, 손을 누른 채 「듣는 중」이 되었다 → 「놓는 중 · 이어서 요청」으로 보이고, 쉬는 상태로 돌아오면 손이 아직 눌려 있을 때 누름을 넣는다
+//   · 거절 · 회수 · 무응답 · 준비 실패로 끝났는데 손이 아직 눌려 있으면 → 「손을 떼고 다시 누르세요」(SDK 는 다시 요청하지 않는다)
+//   · 대기 중에 손을 뗌 → SDK release(대기 철회) · 대기 중 차례가 오면 hold 입력이라 SDK 가 스스로 잇는다(intentOwed)
+type View = 'preparing' | 'idle' | 'requesting' | 'queued' | 'talking' | 'finishing' | 'releasing' | 'stopped' | 'full' | 'switching' | 'blocked'
 
 const LABEL: Record<View, string> = {
   preparing: '마이크 준비 중',
@@ -24,6 +32,9 @@ const LABEL: Record<View, string> = {
   requesting: '요청 중',
   queued: '대기 중',
   talking: '말하는 중',
+  finishing: '말하는 중 · 마무리',
+  releasing: '놓는 중',
+  stopped: '말할 수 없음 · 손을 떼고 다시 누르세요',
   full: '통화 중 · full duplex',
   switching: '바꾸는 중',
   blocked: '마이크를 쓸 수 없음',
@@ -32,12 +43,24 @@ const LABEL: Record<View, string> = {
 const BUTTON: Record<View, string> = {
   preparing: '준비 중',
   idle: '누르고 말하기',
-  requesting: '누르고 말하기',
+  requesting: '요청 중',
   queued: '대기 중',
   talking: '말하는 중',
+  finishing: '마무리 중',
+  releasing: '놓는 중',
+  stopped: '손을 떼세요',
   full: '버튼 없이 말하기',
   switching: '바꾸는 중',
   blocked: '마이크 꺼짐',
+}
+
+/** 끝난 이유 → 손이 아직 눌려 있을 때의 문구 */
+const STOPPED: Partial<Record<NonNullable<PttState['lastEnd']>, string>> = {
+  denied: '거절됨 · 손을 떼고 다시 누르세요',
+  revoked: '중단됨 · 손을 떼고 다시 누르세요',
+  no_response: '응답 없음 · 손을 떼고 다시 누르세요',
+  t132_expired: '차례가 지나감 · 손을 떼고 다시 누르세요',
+  arm_failed: '마이크 준비 실패 · 손을 떼고 다시 누르세요',
 }
 
 const BOT_ERROR: Record<string, string> = {
@@ -56,6 +79,35 @@ async function summonBot(code: string): Promise<void> {
   if (r.ok) return
   const b = (await r.json().catch(() => ({}))) as { error?: string }
   throw new Notice(BOT_ERROR[String(b.error)] ?? `에코 봇을 부르지 못했습니다 — ${String(b.error ?? r.status)}`)
+}
+
+/** 진단 판(로컬)에서만 — 무전 버튼 · 상태 사건을 모아 3초마다 POST /diag(kind ptt-ui · .local/log/diag.jsonl). 진단 판이 아니면 아무것도 안 한다 */
+class UiLog {
+  private readonly on: boolean
+  private readonly t0 = performance.now()
+  private buf: Record<string, unknown>[] = []
+  private readonly timer: ReturnType<typeof setInterval> | null
+
+  constructor(private readonly j: Joined) {
+    this.on = j.ticket.diag === true
+    this.timer = this.on ? setInterval(() => this.flush(), 3000) : null
+  }
+
+  note(e: Record<string, unknown>): void {
+    if (this.on) this.buf.push({ t: Math.round(performance.now() - this.t0), ...e })
+  }
+
+  private flush(): void {
+    if (!this.buf.length) return
+    const events = this.buf
+    this.buf = []
+    postRaw({ kind: 'ptt-ui', demo: 'ptt', room: this.j.room.id, user: this.j.userId, at: Date.now(), joinedAtMs: Math.round(performance.timeOrigin + this.t0), events })
+  }
+
+  close(): void {
+    if (this.timer) clearInterval(this.timer)
+    this.flush()
+  }
 }
 
 function seg(label: string, sub: string): HTMLButtonElement {
@@ -122,6 +174,14 @@ function ptt(j: Joined): () => void {
   let camBusy = false
   let botBusy = false
   const offs: (() => void)[] = []
+  /** 놓는 중에 눌렀다 — SDK 가 쉬는 상태로 돌아오면 누름을 넣는다 */
+  let wantPress = false
+  /** press 를 불렀고 SDK 상태가 아직 움직이지 않았다(press 는 비동기 — 그 틈을 「듣는 중」으로 칠하지 않는다) */
+  let pressPending = false
+  let lastLabel = ''
+  // 진단 판이면 버튼 사건 · 발언권 상태 · 화면 상태 바뀜을 시각과 함께 남긴다(부장님 실기 재현을 기록으로 맞춘다)
+  const ui = new UiLog(j)
+  offs.push(() => ui.close())
   /** 들어간 뒤 처음 알려진 남의 말 시각 — 늦은 호 진입 판단 */
   let lateSpeakerAt: number | null = null
   // 손을 뗀 뒤 말끝까지 더 보내고 놓는다(./tail.ts)
@@ -140,9 +200,13 @@ function ptt(j: Joined): () => void {
     if (switching) return 'switching'
     if (mic.duplex === 'full') return 'full'
     const s = floor.state
-    if (s.phase === 'has_permission') return 'talking'
+    if (s.phase === 'has_permission') return tail.hanging ? 'finishing' : 'talking'
     if (s.phase === 'queued') return 'queued'
     if (s.arming || s.phase === 'pending_request') return 'requesting'
+    // 놓는 중에 눌렀고 아직 누름을 넣기 전(SDK 가 쉬는 상태로 막 돌아온 같은 처리 안 포함)
+    if (s.phase === 'pending_release' || (holding && wantPress)) return 'releasing'
+    if (holding && pressPending) return 'requesting'
+    if (holding && !wantPress && s.lastEnd !== undefined && STOPPED[s.lastEnd]) return 'stopped'
     return 'idle'
   }
 
@@ -152,9 +216,13 @@ function ptt(j: Joined): () => void {
     let label = LABEL[v]
     if (v === 'queued') label = s.acceptPending ? '차례가 왔습니다 · 다시 누르세요' : `대기 중${s.queue ? ` · ${s.queue.position}번째` : ''}`
     if (v === 'full' && mic?.muted) label = '마이크 꺼짐 · full duplex'
+    if (v === 'releasing' && wantPress) label = '놓는 중 · 이어서 요청'
+    if (v === 'stopped' && s.lastEnd) label = STOPPED[s.lastEnd] ?? label
     state.textContent = label
     state.dataset['view'] = v
     btn.dataset['view'] = v
+    btn.dataset['held'] = String(holding)
+    if (label !== lastLabel) { lastLabel = label; ui.note({ ev: 'view', view: v, label }) }
     btn.textContent = BUTTON[v]
     btn.disabled = v === 'preparing' || v === 'blocked' || v === 'full' || v === 'switching'
     btn.setAttribute('aria-pressed', String(v === 'talking'))
@@ -183,27 +251,41 @@ function ptt(j: Joined): () => void {
     talkers.textContent = `full duplex 로 말하는 사람 · ${[...new Set(who)].join(', ')}`
   }
 
+  const press = (): void => {
+    pressPending = true
+    floor.press({ source: 'user' }).catch((e: unknown) => { pressPending = false; draw(); if (e instanceof OxLensError) fail(`말하기를 시작하지 못했습니다 — ${e.name}`) })
+  }
   const down = (): void => {
     void client.media.startAudio().catch(() => undefined)
     // 말끝을 이어 보내는 동안 다시 눌렀다 — 놓지 않고 그대로 이어 말한다
-    if (tail.hanging) { tail.cancel(); holding = true; return }
+    if (tail.hanging) { tail.cancel(); holding = true; ui.note({ ev: 'down', act: 'resume-tail' }); draw(); return }
     const v = view()
-    if (holding || (v !== 'idle' && v !== 'queued' && v !== 'requesting')) return
+    if (holding || (v !== 'idle' && v !== 'queued' && v !== 'requesting' && v !== 'releasing')) { ui.note({ ev: 'down', act: 'ignored', view: v, holding }); return }
     holding = true
     fail(null)
     tail.start()
-    floor.press({ source: 'user' }).catch((e: unknown) => { if (e instanceof OxLensError) fail(`말하기를 시작하지 못했습니다 — ${e.name}`) })
+    // 놓는 중에는 SDK 가 누름을 버린다(규격 press_drop) — 쉬는 상태로 돌아오면 넣는다(floor state 에서)
+    if (v === 'releasing') { wantPress = true; ui.note({ ev: 'down', act: 'wait-release' }); draw(); return }
+    ui.note({ ev: 'down', act: 'press' })
+    press()
+    draw()
   }
   const up = (): void => {
-    if (!holding) return
+    if (!holding) { ui.note({ ev: 'up', act: 'ignored' }); return }
     holding = false
+    pressPending = false
+    // 아직 넣지 않은 누름 — 버린다
+    if (wantPress) { wantPress = false; ui.note({ ev: 'up', act: 'drop-pending' }); draw(); return }
     // 허가 전이면(아직 말을 못 했다) 곧바로 놓는다
-    if (floor.state.phase !== 'has_permission') { void floor.release().catch(() => undefined); return }
+    if (floor.state.phase !== 'has_permission') { ui.note({ ev: 'up', act: 'release', phase: floor.state.phase }); void floor.release().catch(() => undefined); draw(); return }
+    ui.note({ ev: 'up', act: 'tail' })
     void tail.finish().then((r) => {
       noteTail(r)
+      ui.note({ ev: 'tail', ...r })
       if (r.reason === 'canceled') return
       void floor.release().catch(() => undefined)
     })
+    draw()
   }
 
   const setDuplex = async (d: 'full' | 'half'): Promise<void> => {
@@ -212,6 +294,7 @@ function ptt(j: Joined): () => void {
     fail(null)
     draw()
     tail.cancel()
+    wantPress = false
     if (holding || floor.state.phase === 'has_permission') { holding = false; await floor.release().catch(() => undefined) }
     try {
       await mic.setDuplex(d)
@@ -268,6 +351,12 @@ function ptt(j: Joined): () => void {
   }
 
   offs.push(bindHold(btn, down, up))
+  // 진단 — 버튼 원 사건(터치 취소 · 포인터 놓침 · 길게 누름 메뉴로 뗌이 빠지는지 본다)
+  for (const name of ['pointerdown', 'pointerup', 'pointercancel', 'lostpointercapture', 'contextmenu', 'keydown', 'keyup'] as const) {
+    const fn = (e: Event): void => { ui.note({ ev: `dom.${name}`, ...(e instanceof PointerEvent ? { pointer: e.pointerType, id: e.pointerId } : {}), ...(e instanceof KeyboardEvent ? { key: e.key, repeat: e.repeat } : {}), disabled: btn.disabled }) }
+    btn.addEventListener(name, fn, { capture: true })
+    offs.push(() => btn.removeEventListener(name, fn, { capture: true }))
+  }
   const click = (b: HTMLElement, fn: () => void): void => { b.addEventListener('click', fn); offs.push(() => b.removeEventListener('click', fn)) }
   click(halfBtn, () => void setDuplex('half'))
   click(fullBtn, () => void setDuplex('full'))
@@ -278,14 +367,21 @@ function ptt(j: Joined): () => void {
   document.addEventListener('pointerdown', wake)
   offs.push(() => document.removeEventListener('pointerdown', wake))
 
-  offs.push(floor.on('state', () => draw()))
+  offs.push(floor.on('state', (s) => {
+    ui.note({ ev: 'state', phase: s.phase, arming: s.arming, ...(s.armingStage ? { stage: s.armingStage } : {}), ...(s.lastEnd ? { lastEnd: s.lastEnd } : {}), ...(s.queue ? { queue: s.queue.position } : {}), ...(s.acceptPending ? { acceptPending: true } : {}), mic: s.mic, holding, tail: tail.hanging, wantPress })
+    if (s.arming || (s.phase !== 'no_permission' && s.phase !== 'off')) pressPending = false
+    // 놓는 중에 눌렀던 누름 — SDK 가 쉬는 상태로 돌아왔고 손이 아직 눌려 있으면 넣는다
+    if (wantPress && holding && (s.phase === 'no_permission' || s.phase === 'off') && !s.arming) { wantPress = false; ui.note({ ev: 'press', act: 'after-release' }); press() }
+    draw()
+  }))
   offs.push(floor.on('speaker', (e) => {
     speaker = e.userId
     if (e.userId !== null && e.userId !== userId && lateSpeakerAt === null) lateSpeakerAt = performance.now()
     draw()
   }))
   offs.push(floor.on('denied', () => fail('지금은 말할 수 없습니다. 다른 사람이 말을 마친 뒤 다시 눌러 주세요.')))
-  offs.push(floor.on('revoked', () => { tail.cancel(); holding = false; fail('말하기가 중단되었습니다. 다시 눌러 주세요.') }))
+  // 회수 — 손이 아직 눌려 있으면 holding 은 그대로 둔다(뗄 때까지 「손을 떼고 다시 누르세요」 · 뗌은 SDK 가 쉬는 상태라 아무 일도 안 한다)
+  offs.push(floor.on('revoked', () => { tail.cancel(); fail('말하기가 중단되었습니다. 다시 눌러 주세요.') }))
   offs.push(floor.on('granted', () => fail(null)))
   offs.push(room.on('participants', () => draw()))
   offs.push(client.on('audioPlayback', (ok) => { sound.hidden = ok }))
