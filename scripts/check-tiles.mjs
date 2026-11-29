@@ -14,6 +14,9 @@
 //   ④ 상대가 카메라를 끄면(muted) 「카메라 꺼짐」 · 다시 켜면 돈다 — 「카메라 꺼짐」은 이때만. 끄고 켜는 사이 그 칸이 화면 밖으로 밀려 쉬었다 와도(끝난 핸들에 오는 muted) 돈다
 //   ⑤ 음성무전 영상 줄 — 둘이 영상을 켜고 셋째가 든 뒤 줄을 화면 밖으로 밀었다가 돌아오면 다시 돈다
 //   ⑥ 콘솔 오류 0 · 가로 넘침 0
+//   ⑦ 칸이 다 보일 때 상대가 카메라를 끄고 켜기 — 꺼짐 동안 「카메라 꺼짐」이 칸을 덮고(요소는 숨기지 않는다) 줄을 내리지 않는다(같은 트랙 그대로) ·
+//      켜면 그림(밝기)이 PICTURE_MS 안에 돌아온다 — 걸린 ms 를 찍는다. 요소를 숨기면 SDK 가 paused 를 걸어 0.5초마다 줄 내림 · 다시 받기가 돌거나
+//      다시 켜도 뱃지 없는 검은 칸이 된다(20261129 실기)
 import { readFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -21,6 +24,7 @@ import { chromium } from 'playwright'
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const WAIT_MS = 12_000
+const PICTURE_MS = 1500
 
 function arg(name, d) {
   const i = process.argv.indexOf(name)
@@ -101,7 +105,17 @@ function tile(u, who) {
     const v = t.querySelector('video')
     const r = t.getBoundingClientRect()
     const q = v?.getVideoPlaybackQuality?.()
+    let luma = null
+    if (v?.videoWidth) {
+      const cv = document.createElement('canvas'); cv.width = 32; cv.height = 32
+      const g = cv.getContext('2d', { willReadFrequently: true }); g.drawImage(v, 0, 0, 32, 32)
+      const d = g.getImageData(0, 0, 32, 32).data
+      let sum = 0
+      for (let i = 0; i < d.length; i += 4) sum += 0.2126 * d[i] + 0.7152 * d[i + 1] + 0.0722 * d[i + 2]
+      luma = Math.round(sum / (d.length / 4))
+    }
     return {
+      luma, track: t.dataset.track ?? '', videoHidden: v ? v.hidden || getComputedStyle(v).display === 'none' : null, cover: !t.querySelector('.tile-face')?.hidden,
       state: t.dataset.video, note: t.dataset.note ?? '', badge: t.querySelector('.tile-badges')?.textContent ?? '',
       w: v?.videoWidth ?? 0, h: v?.videoHeight ?? 0, frames: q?.totalVideoFrames ?? 0, boxW: Math.round(r.width), boxH: Math.round(r.height),
       onScreen: r.top < innerHeight && r.bottom > 0, fit: v ? getComputedStyle(v).objectFit : null,
@@ -133,31 +147,36 @@ const fmt = (t) => (t ? `${t.state}${t.note ? `(${t.note})` : ''}${t.badge ? `[$
   await sleep(5000)
   const c = await user('meet', code, C, { h: 600 })
   await sleep(6000)
-  const off = await tile(c, B)
+  // 칸 차례는 참가자 목록 차례라 판마다 다르다 — 들어온 때 화면 밖에 있는 받는 칸을 대상으로 삼는다
+  const subj = (await tile(c, A))?.onScreen === false ? A : B
+  const other = subj === A ? B : A
+  const into = (w) => c.page.evaluate((x) => document.querySelector(`.tile[data-user="${x}"]`)?.scrollIntoView({ block: 'center' }), w)
+  const off = await tile(c, subj)
   // 형상 전제 — 이 칸이 화면 밖이어야 이 길을 탄다(화면 문구가 늘어 칸이 올라오면 높이를 줄인다)
-  ok('meet 늦게 듦: 형상 전제 — 셋째 칸이 화면 밖', !!off && !off.onScreen, fmt(off))
+  ok('meet 늦게 듦: 형상 전제 — 받는 칸 하나가 화면 밖', !!off && !off.onScreen, fmt(off))
   ok('meet 늦게 듦: 화면 밖 칸은 「영상 불러오는 중」', !!off && off.state === 'loading' && !off.badge.includes('카메라 꺼짐') && off.boxH > 0, fmt(off))
-  await c.page.evaluate(() => window.scrollTo(0, document.body.scrollHeight))
-  const back = await until(() => playing(c, B))
-  ok('meet 늦게 듦: 스크롤해 보이면 영상이 다시 돈다', !!back, fmt(back ?? (await tile(c, B))))
+  await into(subj)
+  const back = await until(() => playing(c, subj))
+  ok('meet 늦게 듦: 보이면 영상이 다시 돈다', !!back, fmt(back ?? (await tile(c, subj))))
   await c.page.evaluate(() => window.scrollTo(0, 0))
-  await sleep(4000)
-  await c.page.evaluate(() => window.scrollTo(0, document.body.scrollHeight))
-  const again = await until(() => playing(c, B))
-  ok('meet 늦게 듦: 밖으로 갔다 다시 와도 돈다', !!again, fmt(again ?? (await tile(c, B))))
-  const shape = await tile(c, B)
+  await into(other)
+  await sleep(3000)
+  await into(subj)
+  const again = await until(() => playing(c, subj))
+  ok('meet 늦게 듦: 밖으로 갔다 다시 와도 돈다', !!again, fmt(again ?? (await tile(c, subj))))
+  const shape = await tile(c, subj)
   const visible = await c.page.evaluate((w) => {
     const v = document.querySelector(`.tile[data-user="${w}"] video`)
     const r = v.getBoundingClientRect()
     const s = getComputedStyle(v).objectFit === 'cover' ? Math.max(r.width / v.videoWidth, r.height / v.videoHeight) : Math.min(r.width / v.videoWidth, r.height / v.videoHeight)
     return Math.round(Math.min(1, r.width / (v.videoWidth * s)) * Math.min(1, r.height / (v.videoHeight * s)) * 100) / 100
-  }, B)
+  }, subj)
   ok('meet 세로 원본: 칸이 세로 · 잘림 없음', !!shape && shape.boxH > shape.boxW && visible === 1, `${fmt(shape)} · ${shape?.fit} · 보이는 몫 ${visible}`)
   await a.page.click('.meet-tools button:has-text("카메라 끄기")')
   const muted = await until(async () => { const t = await tile(c, A); return t?.state === 'off' && t.badge.includes('카메라 꺼짐') ? t : null })
   ok('meet: 상대가 카메라를 끄면 「카메라 꺼짐」', !!muted, fmt(muted ?? (await tile(c, A))))
   await a.page.click('.meet-tools button:has-text("카메라 켜기")')
-  await c.page.evaluate(() => window.scrollTo(0, 0))
+  await into(A)
   const unmuted = await until(() => playing(c, A))
   ok('meet: 다시 켜면 돈다', !!unmuted, fmt(unmuted ?? (await tile(c, A))))
   for (const u of [a, b, c]) {
@@ -177,6 +196,33 @@ const fmt = (t) => (t ? `${t.state}${t.note ? `(${t.note})` : ''}${t.badge ? `[$
   const both = await until(async () => ((await playing(c, A)) && (await playing(c, B)) ? true : null))
   ok('meet 대조군(칸이 다 보임): 처음부터 다 돈다', !!both, `${fmt(await tile(c, A))} · ${fmt(await tile(c, B))}`)
   await leave([a, b, c])
+}
+
+// ⑦ 칸이 다 보일 때 카메라 끄고 켜기 — 줄을 내리지 않고 · 켜면 그림이 곧 돌아온다
+{
+  const code = `cm${tag()}`
+  const a = await user('meet', code, A)
+  const c = await user('meet', code, C, { h: 1400 })
+  const ready = await until(() => playing(c, A))
+  ok('meet 끄고 켜기: 처음에 돈다', !!ready, fmt(ready ?? (await tile(c, A))))
+  const before = await tile(c, A)
+  await a.page.click('.meet-tools button:has-text("카메라 끄기")')
+  const offs = []
+  for (let i = 0; i < 6; i++) { await sleep(500); offs.push(await tile(c, A)) }
+  const covered = offs.every((t) => t && t.state === 'off' && t.badge.includes('카메라 꺼짐') && t.cover && t.videoHidden === false)
+  ok('meet 끄고 켜기: 꺼짐 동안 「카메라 꺼짐」이 덮고 요소는 그대로', covered, fmt(offs.at(-1)))
+  const same = offs.every((t) => t && t.track === before?.track && before.track !== '')
+  ok('meet 끄고 켜기: 꺼짐 동안 줄을 내리지 않는다(같은 트랙)', same, offs.map((t) => t?.track.slice(0, 7)).join(' '))
+  const t0 = Date.now()
+  await a.page.click('.meet-tools button:has-text("카메라 켜기")')
+  let pictureMs = null
+  while (Date.now() - t0 < WAIT_MS) {
+    const t = await tile(c, A)
+    if (t && t.state === 'on' && !t.cover && (t.luma ?? 0) > 40) { pictureMs = Date.now() - t0; break }
+    await sleep(30)
+  }
+  ok(`meet 끄고 켜기: 켜면 ${PICTURE_MS} ms 안에 그림`, pictureMs !== null && pictureMs <= PICTURE_MS, pictureMs === null ? `${WAIT_MS} ms 안에 없음 · ${fmt(await tile(c, A))}` : `${pictureMs} ms`)
+  await leave([a, c])
 }
 
 // ⑤ 음성무전 영상 줄

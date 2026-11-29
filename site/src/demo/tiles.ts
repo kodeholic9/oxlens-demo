@@ -130,7 +130,12 @@ export class Tiles {
     if (!id || id === this.me) return
     if (this.dead.has(t)) {
       const w = this.tiles.get(id)
-      if (w && w.waking === t) { w.wakingMuted = t.muted === true; this.paint(w) }
+      if (w && w.waking === t) {
+        w.wakingMuted = t.muted === true
+        this.paint(w)
+        // 기다리던 사이 다시 켰다 — 보이는 칸이면 3초 주기를 기다리지 않고 바로 다시 받자고 한다
+        if (!w.wakingMuted && w.visible) this.wake(w)
+      }
       return
     }
     if (t.kind === 'audio') {
@@ -263,8 +268,11 @@ export class Tiles {
     const loading = t.waking !== null && !off
     t.box.dataset['video'] = loading ? 'loading' : off ? 'off' : 'on'
     this.shape(t)
+    // ★video 요소는 숨기지 않는다 — 숨기면(display:none) SDK adaptiveStream 이 「안 보임」으로 보고 paused 를 요청해 서버가 줄을 내린다.
+    //   카메라 꺼짐 동안 0.5초마다 내림 · 다시 받기가 돌고(20261129 실측), 예전에는 다시 켜도 재개할 길이 없어 뱃지 없는 검은 칸이 됐다.
+    //   꺼짐 · 불러오는 중은 불투명한 얼굴 칸(.tile-face)이 요소를 덮는다 — 요소의 자리 · 크기 · 가시성은 그대로다.
     t.face.hidden = !off && !loading
-    t.video.hidden = off
+    t.video.hidden = false
     const b: string[] = []
     if (t.micOff) b.push('마이크 꺼짐')
     if (off && this.opts.keepEmpty) b.push(t.lost ? '영상 없음' : '카메라 꺼짐')
