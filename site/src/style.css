@@ -328,7 +328,7 @@ a.card:hover { border-color: var(--accent); }
 .tiles:not([data-count="1"]) { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .tile { position: relative; margin: 0; aspect-ratio: 3 / 4; border-radius: 12px; overflow: hidden; background: #1b1e24; min-width: 0; }
 .tiles[data-count="1"] .tile { aspect-ratio: 4 / 3; }
-.tile video { width: 100%; height: 100%; object-fit: cover; display: block; background: #000; }
+.tile video { width: 100%; height: 100%; object-fit: contain; display: block; background: #000; }
 .tile.mine:not([data-mirror="off"]) video { transform: scaleX(-1); }
 .tile-face { position: absolute; inset: 0; display: grid; place-items: center; font-size: 2.5rem; font-weight: 700; color: #c9ced8; }
 .tile figcaption { position: absolute; left: 6px; right: 6px; bottom: 6px; display: flex; flex-wrap: wrap; gap: 4px 6px; align-items: center; font-size: 0.75rem; color: #fff; }
@@ -358,6 +358,15 @@ a.card:hover { border-color: var(--accent); }
 .tiles.strip .tile, .tiles.strip[data-count="1"] .tile { flex: 0 0 144px; aspect-ratio: 4 / 3; }
 @media (min-width: 640px) {
   .tiles.strip .tile, .tiles.strip[data-count="1"] .tile { flex-basis: 240px; }
+}
+
+/* 칸 모양 = 원본 모양(tiles.ts 가 --ar · data-shape 를 단다) — 세로 원본은 세로 칸. 한 칸이 화면을 다 덮지 않게 높이 상한 70vh(넘치면 contain 으로 비운다) */
+.tiles { align-items: start; }
+.tiles .tile[data-shape], .tiles[data-count="1"] .tile[data-shape] { aspect-ratio: var(--ar); max-height: 70vh; }
+.tiles.strip .tile[data-shape], .tiles.strip[data-count="1"] .tile[data-shape] { aspect-ratio: var(--ar); max-height: none; }
+.tiles.strip .tile[data-shape="portrait"] { flex-basis: 108px; }
+@media (min-width: 640px) {
+  .tiles.strip .tile[data-shape="portrait"] { flex-basis: 180px; }
 }
 
 /* 진단 손잡이(로컬 진단 판만) */

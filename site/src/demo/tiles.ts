@@ -1,6 +1,8 @@
 // author: kodeholic (powered by Claude)
 // 영상 격자 — 사람마다 칸 하나(이름 · 영상 · 마이크/카메라 꺼짐 표시). 음성무전의 전이중 영상과 화상회의가 같이 쓴다.
 // 받는 영상은 RemoteTrack.attach(video) 로 붙인다 — 줄(mid)이 바뀌어 mediaStreamTrack 이 갈리면 SDK 가 다시 붙인다(SDK:RULE-PUB-DUPLEX-SWITCH 「상대가 보는 것」).
+// 칸 모양은 원본 모양을 따른다(video 의 videoWidth/videoHeight · resize 사건 — 폰을 돌리면 같이 바뀐다). 세로 원본을 가로 칸에 잘라 채우면 가운데 4 할만 보이고
+// 2 배 넘게 확대돼 화질이 뭉개져 보였다(20261129 폰 → PC). 칸 안은 contain — 높이 상한에 걸려도 자르지 않고 남는 곳은 비운다.
 // 내 영상은 LocalTrack.mediaStreamTrack 을 그대로 비춘다(소리 없음). 좌우 반전은 전면(또는 방향을 모르는) 카메라일 때만 — 후면 카메라는 반전하지 않는다(업계 관례).
 import type { LocalTrack, RemoteTrack, Room } from '@oxlens/sdk'
 import { el } from '../chrome'
@@ -139,6 +141,9 @@ export class Tiles {
     cap.append(el('span', 'tile-name', userId === this.me ? `${userId} (나)` : userId), badges)
     box.append(video, face, cap)
     const t: Tile = { box, video, face, badges, remote: null, videoOff: true, micOff: false }
+    const shape = (): void => this.shape(t)
+    video.addEventListener('loadedmetadata', shape)
+    video.addEventListener('resize', shape)
     this.tiles.set(userId, t)
     if (userId === this.me) this.root.prepend(box)
     else this.root.append(box)
@@ -157,8 +162,21 @@ export class Tiles {
     this.root.dataset['count'] = String(this.tiles.size)
   }
 
+  /** 원본 모양을 칸에 — 영상이 꺼져 있으면 기본 모양으로 돌린다 */
+  private shape(t: Tile): void {
+    const w = t.video.videoWidth, h = t.video.videoHeight
+    if (t.videoOff || !w || !h) {
+      t.box.style.removeProperty('--ar')
+      delete t.box.dataset['shape']
+      return
+    }
+    t.box.style.setProperty('--ar', `${w} / ${h}`)
+    t.box.dataset['shape'] = h > w ? 'portrait' : 'landscape'
+  }
+
   private paint(t: Tile): void {
     t.box.dataset['video'] = t.videoOff ? 'off' : 'on'
+    this.shape(t)
     t.face.hidden = !t.videoOff
     t.video.hidden = t.videoOff
     const b: string[] = []

@@ -6,6 +6,7 @@
 // 값은 SDK 공개 표면만 쓴다(client.media · LocalTrack · RemoteTrack · client.chat).
 import { OxLensError, type ChatMessage, type LocalTrack } from '@oxlens/sdk'
 import { el } from '../chrome'
+import { startVideoDiag } from '../diag/video'
 import { CameraSwitch } from './camswitch'
 import { mountDemo, type Joined } from './shell'
 import { Tiles } from './tiles'
@@ -130,6 +131,8 @@ function meet(j: Joined): () => void {
   offs.push(() => document.removeEventListener('pointerdown', wake))
   offs.push(client.on('audioPlayback', (ok) => { sound.hidden = ok }))
   tiles.follow(room)
+  // 로컬 진단 판에서만 — 영상 화질을 가르는 수치(인코더 · QP · 그린 모양)를 5초마다 남긴다(diag/video.ts)
+  if (j.ticket.diag) offs.push(startVideoDiag({ client, room, userId, demo: 'meet' }))
   draw()
 
   const deviceText = (what: string, e: unknown): string => (e instanceof OxLensError && e.category === 'device'
