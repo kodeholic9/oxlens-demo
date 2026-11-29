@@ -169,7 +169,7 @@ cd bots/echo && cargo run --release
 
 ## 방과 토큰
 
-`POST /token { demo, userId, code? }` → `{ token, base, roomId, code, bot?, peer?, chat? }`. 방 id 는 앱 서버가 `<데모>-<코드>` 로 짓는다. 에코 · 영상 에코는 방문자마다 방 하나라 코드를 늘 앱 서버가 무작위로 짓고(받은 코드는 쓰지 않는다), 나머지 데모는 방 코드를 받는다. 데모 이름 · 이름 · 코드 글자는 앱 서버가 거른다. 토큰 재발급은 `{ demo, userId, code, refresh: true }` — 에코 방 · 봇은 그대로 두고 토큰만 낸다. 영상 에코는 봇 없이 같은 페이지의 두 번째 클라이언트(수신 전용)가 내 영상을 받는다 — 자기 트랙은 구독할 수 없어서 앱 서버가 `peer: { userId: receiver-<코드>, token }` 을 같이 낸다(재발급 때도). `receiver-` 로 시작하는 이름은 방문자가 못 쓴다.
+`POST /token { demo, userId, code? }` → `{ token, base, roomId, code, bot?, peer?, chat? }`. 방 id 는 앱 서버가 `<데모>-<코드>` 로 짓는다. 에코 · 영상 에코는 방문자마다 방 하나라 코드를 늘 앱 서버가 무작위로 짓고(받은 코드는 쓰지 않는다), 나머지 데모는 방 코드를 받는다. 데모 이름 · 이름 · 코드 글자는 앱 서버가 거른다. 방문자 이름(user-id)은 영문 대문자 + 숫자 3자(`[A-Z0-9]{3}`) — 페이지가 처음 들어올 때 무작위로 정해 브라우저 저장소(`oxlens-demo.userId`)에 두고 다음부터 같은 값을 쓴다(저장소를 못 쓰면 그 페이지 동안만). 같은 이름으로 다른 탭 · 기기에서 들어오면 서버가 앞 연결을 내보내고(`DUPLICATE_SESSION`) 앞 화면은 일반어로 알린 뒤 입장 화면으로 돌아간다. 토큰 재발급은 `{ demo, userId, code, refresh: true }` — 에코 방 · 봇은 그대로 두고 토큰만 낸다. 영상 에코는 봇 없이 같은 페이지의 두 번째 클라이언트(수신 전용)가 내 영상을 받는다 — 자기 트랙은 구독할 수 없어서 앱 서버가 `peer: { userId: receiver-<코드>, token }` 을 같이 낸다(재발급 때도). `receiver-` 로 시작하는 이름은 방문자가 못 쓴다.
 
 에코 입장 차례: 방 만들기(수명 `unused_ttl_secs` 30 · `departure_ttl_secs` 5 — 안 주면 서버 정책값이고 상용 기본은 영구다) → 봇 토큰 발급(`echo-bot-<코드>` · participant_type 2) → 봇에 `POST /rooms` → 봇이 들어가 반이중 오디오를 발행한 뒤 방문자 토큰을 낸다. 봇을 못 붙이면 `503 { error: bot_unreachable | bot_failed | bot_busy }` 이고 페이지가 일반어로 알린다. `echo-bot-` 으로 시작하는 이름은 방문자가 쓰지 못한다.
 

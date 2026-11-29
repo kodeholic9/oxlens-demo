@@ -11,12 +11,18 @@ import { Invite } from './invite'
 import { AudioRoute } from './route'
 
 const STATS_INTERVAL_MS = 1000
-const NAME_KEY = 'oxlens-demo.name'
+// 방문자 id — 영문 대문자 + 숫자 3자(부장님 20261129). 처음 들어올 때 무작위로 정해 브라우저에 저장하고 다음부터 같은 값을 쓴다.
+// 저장소를 못 쓰면(비공개 창 · 막힘) 그 페이지 동안만 쓰는 값으로 그대로 동작한다. 36³ = 46,656 가지라 다른 사람과 겹칠 수 있다 —
+// 같은 id 로 다른 곳에서 들어오면 서버가 앞 연결을 내보낸다(막지 않고 화면에 알린다).
+const ID_KEY = 'oxlens-demo.userId'
+const ID_CHARS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789'
 const CODE_KEY = (id: DemoId): string => `oxlens-demo.code.${id}`
-const USER_ID = /^[\p{L}\p{N}_-]{1,24}$/u
+const USER_ID = /^[A-Z0-9]{3}$/
 const SESSION_STATE: Record<SessionState, string> = { disconnected: '연결 끊김', connecting: '연결 중', active: '연결됨', resuming: '재연결 중' }
 const MODE: Record<Participant['mode'], string> = { talk: '말하기', listen: '듣기' }
 const CODE = /^[a-z0-9-]{1,32}$/
+/** 연결이 끝난 이유 → 상태 줄 일반어(모르는 것은 이름 그대로) */
+const CLOSED_REASON: Record<string, string> = { DUPLICATE_SESSION: '같은 이름으로 다른 곳에서 들어옴' }
 
 export interface Ticket {
   readonly token: string
@@ -76,8 +82,19 @@ function remember(key: string, v: string): void {
   try { localStorage.setItem(key, v) } catch { /* 기억 못 해도 입력값으로 그대로 들어간다 */ }
 }
 
-function guestName(): string {
-  return `guest-${Math.random().toString(36).slice(2, 6)}`
+function newUserId(): string {
+  const r = new Uint32Array(3)
+  crypto.getRandomValues(r)
+  return [...r].map((x) => ID_CHARS[x % ID_CHARS.length]).join('')
+}
+
+/** 저장된 id — 없거나 꼴이 다르면(옛 이름 등) 새로 정해 저장한다 */
+function myUserId(): string {
+  const saved = remembered(ID_KEY)
+  if (saved && USER_ID.test(saved)) return saved
+  const id = newUserId()
+  remember(ID_KEY, id)
+  return id
 }
 
 async function ticket(demo: DemoId, userId: string, code: string | null, refresh = false): Promise<Ticket> {
@@ -120,10 +137,13 @@ export function mountDemo(id: DemoId, hooks: DemoHooks): void {
   head.append(back, el('h1', '', demo.title), el('p', 'muted', demo.line))
 
   const form = el('form', 'enter')
-  const nameLabel = el('label', '', '이름')
+  const nameLabel = el('label', '', '이름 · 영문 대문자와 숫자 3자')
   const name = el('input')
-  name.name = 'userId'; name.required = true; name.maxLength = 24; name.setAttribute('autocomplete', 'nickname')
-  name.value = remembered(NAME_KEY) ?? guestName()
+  name.name = 'userId'; name.required = true; name.maxLength = 3; name.minLength = 3; name.pattern = '[A-Z0-9]{3}'
+  name.autocapitalize = 'characters'; name.spellcheck = false; name.setAttribute('autocomplete', 'off')
+  name.value = myUserId()
+  // 소문자로 쳐도 대문자로 받는다
+  name.addEventListener('input', () => { const v = name.value.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 3); if (v !== name.value) name.value = v })
   nameLabel.append(name)
   form.append(nameLabel)
   let codeInput: HTMLInputElement | null = null
@@ -220,10 +240,15 @@ export function mountDemo(id: DemoId, hooks: DemoHooks): void {
     }
     offs.push(dash.attach(c, STATS_INTERVAL_MS))
     offs.push(c.on('session', (s) => {
-      status.textContent = `${SESSION_STATE[s.state]}${s.recovering ? ' · 복구 중' : ''}${s.reason ? ` · ${s.reason.name}` : ''} · ${userId} · 방 ${t.code}`
+      status.textContent = `${SESSION_STATE[s.state]}${s.recovering ? ' · 복구 중' : ''}${s.reason ? ` · ${CLOSED_REASON[s.reason.name] ?? s.reason.name}` : ''} · ${userId} · 방 ${t.code}`
     }))
     offs.push(c.on('tokenRequired', () => { void refresh().catch((e: unknown) => showError(describe(e))) }))
-    offs.push(c.on('closed', (e) => { if (!e.retryable) showError(`연결이 끊겼습니다 — ${e.code} ${e.name}`) }))
+    offs.push(c.on('closed', (e) => {
+      if (e.retryable) return
+      // 같은 이름으로 다른 곳(다른 탭 · 기기)에서 들어오면 서버가 앞 연결을 내보낸다 — 막지 않고 알린 뒤 입장 화면으로 돌린다
+      if (e.name === 'DUPLICATE_SESSION') { showError('같은 이름으로 다른 곳에서 들어와 이 화면의 연결이 끊겼습니다. 여기서 다시 쓰려면 다시 들어가 주세요(그러면 다른 곳의 연결이 끊깁니다).'); void close(); return }
+      showError(`연결이 끊겼습니다 — ${e.code} ${e.name}`)
+    }))
     try {
       await c.connect()
     } catch (e) {
@@ -256,11 +281,11 @@ export function mountDemo(id: DemoId, hooks: DemoHooks): void {
   form.addEventListener('submit', (ev) => {
     ev.preventDefault()
     showError(null)
-    const userId = name.value.trim()
+    const userId = name.value.trim().toUpperCase()
     const code = codeInput ? codeInput.value.trim() : null
-    if (!USER_ID.test(userId)) { showError('이름은 글자 · 숫자 · _ · - 로 24자까지 쓸 수 있습니다'); return }
+    if (!USER_ID.test(userId)) { showError('이름은 영문 대문자와 숫자 3자로 정합니다(예: A7K)'); return }
     if (code !== null && !CODE.test(code)) { showError('방 코드는 영문 소문자 · 숫자 · - 로 32자까지 쓸 수 있습니다'); return }
-    remember(NAME_KEY, userId)
+    remember(ID_KEY, userId)
     if (code !== null) remember(CODE_KEY(id), code)
     join.disabled = true
     form.hidden = true; live.hidden = false

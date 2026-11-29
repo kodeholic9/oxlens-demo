@@ -48,7 +48,8 @@ const CERTS = join(HERE, '.certs')
 
 const DEMOS = new Set(['echo', 'video-echo', 'meet', 'ptt', 'kkt'])
 const PER_VISITOR = new Set(['echo', 'video-echo'])
-const USER_ID = /^[\p{L}\p{N}_-]{1,24}$/u
+// 방문자 id — 영문 대문자 + 숫자 3자(페이지가 정해 브라우저에 저장 · site/src/demo/shell.ts). 봇(echo-bot-*) · 영상 에코 수신(receiver-*) id 는 여기서 짓고 이 검사를 거치지 않는다
+const USER_ID = /^[A-Z0-9]{3}$/
 const CODE = /^[a-z0-9-]{1,32}$/
 const BOT_PREFIX = 'echo-bot-'
 const BOT_DEMOS = new Set(['ptt'])
