@@ -1,5 +1,7 @@
 // author: kodeholic (powered by Claude)
-// ⑤ 영상 에코 — 내 카메라를 simulcast 로 발행하고, 같은 페이지의 두 번째 클라이언트(수신 전용)가 SFU 에서 그 영상을 받아 옆(넓은 화면) 또는 아래(좁은 화면)에 보인다.
+// ⑤ 영상 에코 — 내 카메라를 simulcast 로 발행하고, 같은 페이지의 두 번째 클라이언트(수신 전용)가 SFU 에서 그 영상을 받아 바로 옆에 보인다.
+// · 화면 폭과 상관없이(폰 포함) 두 영상을 좌우로 같은 크기 · 같은 비율로 둔다 — 눈으로 지연 · 화질을 견주게(부장님 20261129 「좌/우로 보이게 해야 모바일에서는 비교가 가능」).
+//   칸 비율은 내 카메라 원본 비율을 따른다(세로로 든 폰이면 세로 칸 둘). 층 상태 표 · 층 고르기는 두 영상 아래.
 // · 봇 없이 한다(context 202611/20261129a §5 ⑤). 자기 트랙은 구독할 수 없으므로(연:TRK.C.any.mine_other) 앱 서버가 같은 방에 `receiver-<코드>` 토큰을 하나 더 낸다.
 // · 받을 층은 받는 쪽이 RemoteTrack.setLayer 로 고른다 — 값은 상한이고 실제 층은 SFU 가 고른다(연:RULE-SUB-LAYER-PROC).
 //   받는 쪽 클라이언트는 adaptiveStream 을 끈다: 켜 두면 SDK 가 보기의 가시성 · 크기로 setLayer 를 대신 내서 손으로 고른 층을 덮는다(SDK 정의서 §10 attach).
@@ -73,24 +75,27 @@ function videoEcho(j: Joined): () => void {
   err.hidden = true
   const fail = (text: string | null): void => { err.hidden = text === null; err.textContent = text ?? '' }
 
-  // 내 쪽 — 미리보기 · rid 별 송신 상태
+  // 두 영상 — 좌: 내 카메라 미리보기 · 우: SFU 를 거쳐 돌아온 영상. 같은 칸 크기
   const mine = el('section', 'vecho-side mine')
   const mineView = videoFrame('내 카메라 미리보기')
   mineView.wait.textContent = '카메라를 켜는 중…'
-  const outWrap = el('div', 'table-wrap')
-  const outTable = el('table', 'layers mono')
-  outTable.setAttribute('aria-label', 'Sent simulcast layers')
-  outWrap.append(outTable)
-  mine.append(el('h2', '', '내 카메라'), mineView.box, el('h3', 'vecho-sub', 'Sent simulcast layers'), outWrap)
-
-  // 돌아온 쪽 — 받는 층 · 해상도 · FPS · 층 고르기
+  mine.append(el('h2', '', '내 카메라'), mineView.box)
   const back = el('section', 'vecho-side back')
+  const backView = videoFrame('SFU 를 거쳐 돌아온 영상')
+  backView.wait.textContent = '돌아오는 영상을 기다리는 중…'
+  back.append(el('h2', '', '돌아온 영상'), backView.box)
   // 카메라 전환(폰 전면 ↔ 후면) — 미리보기 위. 영상 에코는 두 영상을 그대로 견주므로 전면이어도 반전하지 않는다
   const camSwitch = new CameraSwitch(client, () => cam, () => { if (cam) mineView.video.srcObject = new MediaStream([cam.mediaStreamTrack]) }, (text) => fail(text))
   mineView.box.append(camSwitch.button)
   offs.push(() => camSwitch.dispose())
-  const backView = videoFrame('SFU 를 거쳐 돌아온 영상')
-  backView.wait.textContent = '돌아오는 영상을 기다리는 중…'
+
+  // 아래 — 내 쪽 rid 별 송신 상태 · 돌아온 쪽 받는 층 · 층 고르기
+  const outWrap = el('div', 'table-wrap')
+  const outTable = el('table', 'layers mono')
+  outTable.setAttribute('aria-label', 'Sent simulcast layers')
+  outWrap.append(outTable)
+  const sent = el('section', 'vecho-panel sent')
+  sent.append(el('h3', 'vecho-sub', 'Sent simulcast layers'), outWrap)
   const recv = el('dl', 'kv vecho-recv')
   const seg = el('div', 'caps')
   seg.setAttribute('role', 'radiogroup')
@@ -105,14 +110,30 @@ function videoEcho(j: Joined): () => void {
     seg.append(b)
   }
   const help = el('p', 'muted vecho-help', 'h · m · l 을 고르면 그 층까지만 받습니다. Auto 는 상한 없이 SFU 가 대역을 보고 고릅니다.')
-  back.append(el('h2', '', 'SFU 를 거쳐 돌아온 영상'), backView.box, el('h3', 'vecho-sub', 'Received'), recv,
-    el('h3', 'vecho-sub', '받을 층'), seg, help)
+  const got = el('section', 'vecho-panel received')
+  got.append(el('h3', 'vecho-sub', '받을 층'), seg, help, el('h3', 'vecho-sub', 'Received'), recv)
 
   const grid = el('div', 'vecho')
   grid.append(mine, back)
+  const note = el('p', 'muted vecho-note', '왼쪽은 내 카메라, 오른쪽은 SFU 를 거쳐 돌아온 같은 영상입니다. 좌우 반전 없이 원본 비율 그대로 보입니다.')
+  const detail = el('div', 'vecho-detail')
+  detail.append(got, sent)
   const host = el('div', 'vecho-host')
-  host.append(grid)
+  host.append(grid, note, detail)
   slot.append(err, host)
+
+  // 칸 비율 = 내 카메라 원본 비율(모르면 돌아온 영상 · 그것도 모르면 16:9). 두 칸이 같은 값을 쓴다
+  const fitRatio = (): void => {
+    const v = mineView.video.videoWidth && mineView.video.videoHeight ? mineView.video : backView.video
+    if (!v.videoWidth || !v.videoHeight) return
+    grid.style.setProperty('--vecho-ar', String(v.videoWidth / v.videoHeight))
+    grid.dataset['shape'] = v.videoWidth < v.videoHeight ? 'portrait' : 'landscape'
+  }
+  for (const v of [mineView.video, backView.video]) {
+    v.addEventListener('resize', fitRatio)
+    v.addEventListener('loadedmetadata', fitRatio)
+    offs.push(() => { v.removeEventListener('resize', fitRatio); v.removeEventListener('loadedmetadata', fitRatio) })
+  }
 
   let cam: LocalTrack | null = null
   let rx: OxLensClient | null = null

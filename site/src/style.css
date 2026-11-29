@@ -375,14 +375,25 @@ a.card:hover { border-color: var(--accent); }
 .enter .diag-ab-item { display: inline-flex; align-items: center; gap: 4px; min-height: 32px; }
 .enter .diag-ab-item input { width: auto; min-height: 0; }
 
-/* 영상 에코 — 좁으면 위아래, 데모 칸이 넓으면 나란히(계기판 상세가 오른쪽에 서도 칸 폭으로 가른다) */
+/* 영상 에코 — 폭과 상관없이 두 영상을 좌우로 같은 크기 · 같은 비율(--vecho-ar = 내 카메라 원본 비율 · 스크립트가 넣는다).
+   세로 원본이 넓은 화면에서 너무 길어지지 않게 칸 높이를 화면 높이의 70 % 로 묶고 폭을 그 비율로 줄인다(두 칸 같이).
+   표 · 층 고르기는 아래 — 데모 칸이 넓으면 둘로 나란히(계기판 상세가 오른쪽에 서도 칸 폭으로 가른다) */
 .vecho-host { container-type: inline-size; }
-.vecho { display: grid; grid-template-columns: minmax(0, 1fr); gap: 20px; margin: 0 0 16px; }
-@container (min-width: 600px) { .vecho { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
-.vecho-side { min-width: 0; }
-.vecho-side h2 { margin: 0 0 8px; font-size: 1rem; }
+.vecho { --vecho-ar: 1.7778; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; align-items: end; margin: 0; }
+@container (min-width: 600px) { .vecho { gap: 16px; } }
+.vecho-side { min-width: 0; justify-self: center; width: min(100%, calc(70svh * var(--vecho-ar))); }
+.vecho-side h2 { margin: 0 0 6px; font-size: 0.95rem; }
+.vecho-note { margin: 8px 0 0; font-size: 0.8rem; }
+.vecho-detail { display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px 20px; margin: 0 0 16px; }
+@container (min-width: 600px) { .vecho-detail { grid-template-columns: repeat(2, minmax(0, 1fr)); } .vecho-detail .sent { order: -1; } }
+.vecho-panel { min-width: 0; }
 .vecho-sub { margin: 12px 0 4px; font-size: 0.8rem; font-weight: 600; color: var(--muted); }
-.vecho-frame { position: relative; aspect-ratio: 16 / 9; border-radius: 12px; overflow: hidden; background: #000; }
+.vecho-frame { position: relative; aspect-ratio: var(--vecho-ar); width: 100%; border-radius: 12px; overflow: hidden; background: #000; }
+/* 좁은 칸(폰)에서는 카메라 전환을 아이콘만 — 미리보기를 덜 가린다 */
+@container (max-width: 599px) {
+  .vecho-frame .cam-switch { top: 4px; right: 4px; padding: 0; }
+  .vecho-frame .cam-switch-text { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+}
 /* 좌우 반전하지 않는다 — 두 영상을 그대로 견주고, 화면에 비친 글자 · 시계가 읽히게 */
 .vecho-frame video { width: 100%; height: 100%; object-fit: contain; display: block; }
 .vecho-wait { position: absolute; inset: 0; display: grid; place-items: center; padding: 8px; text-align: center; color: #c9ced8; font-size: 0.85rem; }
