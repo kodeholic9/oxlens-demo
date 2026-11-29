@@ -9,7 +9,10 @@
     "typecheck": "tsc -p tsconfig.json",
     "serve": "node server/server.mjs",
     "serve:https": "node server/server.mjs --https",
-    "start": "npm run build && npm run serve"
+    "start": "npm run build && npm run serve",
+    "local": "node scripts/local.mjs up",
+    "local:https": "node scripts/local.mjs up --https",
+    "local:down": "node scripts/local.mjs down"
   },
   "dependencies": {
     "@oxlens/sdk": "file:../oxlens-sdk-web"

@@ -3,3 +3,4 @@ build/
 server/.certs/
 .DS_Store
 bots/*/target/
+.local/

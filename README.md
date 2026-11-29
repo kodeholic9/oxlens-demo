@@ -22,7 +22,68 @@ OxLens 홈페이지 겸 데모 사이트. 홈 · 데모(음성 에코 · 음성�
 - SDK 는 npm 에 올라가 있지 않고(`private`) `dist/` 는 SDK 저장소에서 git 에 들지 않는다. 그래서 먼저 SDK 를 짓는다 — `cd ../oxlens-sdk-web && npm run build`.
 - 짓기(`vite build`)가 SDK 를 페이지 묶음에 넣는다. 배치하는 곳(Pi 등)에는 `build/` 와 `server/` 만 있으면 되고 SDK 저장소는 없어도 된다.
 
-## 띄우기
+## 로컬에서 한 벌 띄우기(PC · 폰 확인용)
+
+hub(+ sfud) · 에코 봇 · 앱 서버를 명령 하나로 띄우고 내린다(`scripts/local.mjs` · 의존성 없음). 설정 · 로그는 `.local/`(git 밖)에 둔다.
+
+**처음 한 번 — 짓기**(형제 저장소 셋이 `~/repository/oxlens/` 아래 나란히 있다고 본다)
+
+```bash
+cd ../oxlens-sdk-web && npm install && npm run build
+```
+
+```bash
+cd ../oxlens-sfu && cargo build -p oxhubd -p oxsfud
+```
+
+```bash
+npm install
+```
+
+폰으로 볼 때만(https 인증서):
+
+```bash
+brew install mkcert && mkcert -install
+```
+
+**띄우기** — 띄운 창에 붙어 있다. 사이트(`vite build`)와 에코 봇(`cargo build --release`)은 매번 짓는다(빠름 · 건너뛰려면 `node scripts/local.mjs up --no-build`). hub · sfud 는 짓지 않고 `../oxlens-sfu/target/debug/` 의 것을 쓴다.
+
+PC 만:
+
+```bash
+npm run local
+```
+
+PC + 폰(https · LAN IP):
+
+```bash
+npm run local:https
+```
+
+**내리기** — 띄운 창에서 Ctrl+C. 다른 창에서는:
+
+```bash
+npm run local:down
+```
+
+| 무엇 | 포트 · 주소 | 바꾸기 |
+|---|---|---|
+| 앱 서버(사이트) | `5590` — `npm run local` 은 `http://localhost:5590` · `local:https` 는 `https://<LAN IP>:5590`(띄우면 화면에 찍힌다) | `PORT` |
+| hub | `127.0.0.1:1984` · 접속점 `/media` — 2층 시험(oxe2epy · 1974~1976)과 겹치지 않게 | `LOCAL_HUB_PORT` |
+| sfud | 제어 `127.0.0.1:50091` · 미디어 UDP `20031`(LAN IP 로 연다) | `LOCAL_SFU_GRPC_PORT` · `LOCAL_SFU_MEDIA_PORT` |
+| hub 내부 버스 | `127.0.0.1:7491` | `LOCAL_BUS_PORT` |
+| 에코 봇 제어 | `127.0.0.1:5591` | `LOCAL_BOT_PORT` |
+| 로그 | `.local/log/hub.out` · `echo-bot.out` · `app.out`(띄울 때마다 새로) | — |
+
+**폰에서 보기**(`npm run local:https`)
+- PC 와 같은 와이파이에서 띄운 화면에 찍힌 `https://<LAN IP>:5590` 으로 들어간다(공유기가 IP 를 바꾸면 달라진다).
+- 인증서 경고가 뜨면 한 번 넘기거나, CA 인증서 `https://<LAN IP>:5590/ca.crt` 를 받아 깐다.
+  - iPhone: 받은 뒤 설정 › 일반 › VPN 및 기기 관리에서 프로파일 설치 → 설정 › 일반 › 정보 › 인증서 신뢰 설정에서 켠다.
+  - Android: 설정의 보안(암호화 및 사용자 인증 정보) › 인증서 설치 › CA 인증서(기종마다 메뉴 이름이 다르다).
+- 맥 방화벽을 켜 두었으면 `node`(5590)와 `oxsfud`(UDP 20031)의 들어오는 연결을 허용해야 소리가 오간다.
+- 마이크는 https 에서만 열린다 — 폰은 `local:https` 로만 된다.
+
+## 띄우기(따로따로)
 
 준비: Node 20.19 이상(Vite 8) · 형제 저장소 `oxlens-sdk-web` 을 짓고 · hub · sfud 가 떠 있을 것(맥은 `oxlens-sfu` 에서 `./target/debug/oxhubd --system system.toml --policy policy.toml`) · 에코를 쓰려면 에코 봇도.
 
