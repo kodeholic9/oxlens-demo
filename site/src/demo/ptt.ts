@@ -23,12 +23,15 @@ import { Tiles } from './tiles'
 //   · 놓는 중(pending_release · 서버 확인까지 T100 500ms × 재전송)에 누르면 SDK 는 그 누름을 버린다(FLR.C.any.press_drop — 규격).
 //     전에는 이 상태를 「듣는 중」으로 칠하고 누름도 사라져, 손을 누른 채 「듣는 중」이 되었다 → 「놓는 중 · 이어서 요청」으로 보이고, 쉬는 상태로 돌아오면 손이 아직 눌려 있을 때 누름을 넣는다
 //   · 거절 · 회수 · 무응답 · 준비 실패로 끝났는데 손이 아직 눌려 있으면 → 「손을 떼고 다시 누르세요」(SDK 는 다시 요청하지 않는다)
+//   · 듣는 쪽 — 발언권은 늘 no_permission 이라 SDK 상태만 보면 남이 말해도 그대로다(20261129 부장님 「듣는쪽은 계속 상태가 동일함」).
+//     그래서 SDK speaker 사건(방의 지금 화자)을 함께 본다: 남이 말하는 중 = 「듣는 중 · 이름」 · 버튼 「누르면 대기」(누르면 서버가 대기열에 넣는다) · 아무도 안 말함 = 「말할 수 있음」
 //   · 대기 중에 손을 뗌 → SDK release(대기 철회) · 대기 중 차례가 오면 hold 입력이라 SDK 가 스스로 잇는다(intentOwed)
-type View = 'preparing' | 'idle' | 'requesting' | 'queued' | 'talking' | 'finishing' | 'releasing' | 'stopped' | 'full' | 'switching' | 'blocked'
+type View = 'preparing' | 'idle' | 'listening' | 'requesting' | 'queued' | 'talking' | 'finishing' | 'releasing' | 'stopped' | 'full' | 'switching' | 'blocked'
 
 const LABEL: Record<View, string> = {
   preparing: '마이크 준비 중',
-  idle: '듣는 중',
+  idle: '말할 수 있음',
+  listening: '듣는 중',
   requesting: '요청 중',
   queued: '대기 중',
   talking: '말하는 중',
@@ -43,6 +46,7 @@ const LABEL: Record<View, string> = {
 const BUTTON: Record<View, string> = {
   preparing: '준비 중',
   idle: '누르고 말하기',
+  listening: '누르면 대기',
   requesting: '요청 중',
   queued: '대기 중',
   talking: '말하는 중',
@@ -207,6 +211,7 @@ function ptt(j: Joined): () => void {
     if (s.phase === 'pending_release' || (holding && wantPress)) return 'releasing'
     if (holding && pressPending) return 'requesting'
     if (holding && !wantPress && s.lastEnd !== undefined && STOPPED[s.lastEnd]) return 'stopped'
+    if (speaker !== null && speaker !== userId) return 'listening'
     return 'idle'
   }
 
@@ -217,6 +222,7 @@ function ptt(j: Joined): () => void {
     if (v === 'queued') label = s.acceptPending ? '차례가 왔습니다 · 다시 누르세요' : `대기 중${s.queue ? ` · ${s.queue.position}번째` : ''}`
     if (v === 'full' && mic?.muted) label = '마이크 꺼짐 · full duplex'
     if (v === 'releasing' && wantPress) label = '놓는 중 · 이어서 요청'
+    if (v === 'listening' && speaker) label = `듣는 중 · ${speaker}`
     if (v === 'stopped' && s.lastEnd) label = STOPPED[s.lastEnd] ?? label
     state.textContent = label
     state.dataset['view'] = v
@@ -260,7 +266,7 @@ function ptt(j: Joined): () => void {
     // 말끝을 이어 보내는 동안 다시 눌렀다 — 놓지 않고 그대로 이어 말한다
     if (tail.hanging) { tail.cancel(); holding = true; ui.note({ ev: 'down', act: 'resume-tail' }); draw(); return }
     const v = view()
-    if (holding || (v !== 'idle' && v !== 'queued' && v !== 'requesting' && v !== 'releasing')) { ui.note({ ev: 'down', act: 'ignored', view: v, holding }); return }
+    if (holding || (v !== 'idle' && v !== 'listening' && v !== 'queued' && v !== 'requesting' && v !== 'releasing')) { ui.note({ ev: 'down', act: 'ignored', view: v, holding }); return }
     holding = true
     fail(null)
     tail.start()
@@ -376,6 +382,7 @@ function ptt(j: Joined): () => void {
   }))
   offs.push(floor.on('speaker', (e) => {
     speaker = e.userId
+    ui.note({ ev: 'speaker', userId: e.userId })
     if (e.userId !== null && e.userId !== userId && lateSpeakerAt === null) lateSpeakerAt = performance.now()
     draw()
   }))
