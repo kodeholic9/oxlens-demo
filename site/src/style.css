@@ -420,3 +420,6 @@ a.card:hover { border-color: var(--accent); }
 /* 영상 칸 — 있는데 지금 안 받는 영상(화면 밖이라 쉬었다가 다시 받는 중) · 칸 크기 · 자리는 그대로 (tiles.ts data-note) */
 .tile[data-video="loading"] .tile-face { color: rgb(201 206 216 / 0.35); }
 .tile[data-note]:not([data-note=""])::after { content: attr(data-note); position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); padding: 2px 10px; border-radius: 6px; background: rgb(0 0 0 / 0.6); color: #fff; font-size: 0.8rem; white-space: nowrap; }
+
+/* 화상회의 진단 판 — 구간 표시 버튼(작게 · 코덱 줄 끝) */
+.meet-mark { min-height: 32px; padding: 0 10px; margin-left: 6px; font-size: 0.8rem; }

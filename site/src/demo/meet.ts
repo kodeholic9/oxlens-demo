@@ -6,7 +6,7 @@
 // 값은 SDK 공개 표면만 쓴다(client.media · LocalTrack · RemoteTrack · client.chat).
 import { OxLensError, type ChatMessage, type LocalTrack } from '@oxlens/sdk'
 import { el } from '../chrome'
-import { startVideoDiag } from '../diag/video'
+import { markVideo, startVideoDiag } from '../diag/video'
 import { CameraSwitch } from './camswitch'
 import { mountDemo, type Joined } from './shell'
 import { Tiles } from './tiles'
@@ -135,7 +135,15 @@ function meet(j: Joined): () => void {
   if (j.ticket.diag) {
     offs.push(startVideoDiag({ client, room, userId, demo: 'meet' }))
     // 진단 판 — 이 방의 영상 코덱(방 코드 끝 -vp8 · -h264 로 고른다 · server/server.mjs mediaCodecsFor)
-    const codec = el('p', 'muted meet-codec mono', `Video codec ${room.mediaCodecs.video ?? '—'} · room ${j.ticket.code} (local diagnostics)`)
+    const codec = el('p', 'muted meet-codec mono', `Video codec ${room.mediaCodecs.video ?? '—'} · room ${j.ticket.code} (local diagnostics) `)
+    // 구간 경계 표시 — 「가만히 → 흔들기 → 가만히」 바뀔 때마다 누른다(npm run diag:video -- --timeline 이 구간별로 가른다)
+    const mark = el('button', 'meet-mark', 'Mark 0')
+    mark.type = 'button'
+    let marks = 0
+    const onMark = (): void => { marks++; markVideo({ room, userId, demo: 'meet' }, marks); mark.textContent = `Mark ${marks}` }
+    mark.addEventListener('click', onMark)
+    offs.push(() => mark.removeEventListener('click', onMark))
+    codec.append(mark)
     slot.prepend(codec)
   }
   draw()

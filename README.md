@@ -138,6 +138,7 @@ npm run check:echo
 - **코덱 고르기** — 방 코드 끝을 `-vp8` 또는 `-h264` 로 하면 앱 서버가 그 영상 코덱으로 방을 만든다(방 만들기 `media_codecs` · 방 속성이라 방이 사는 동안 그대로). 화면 위에 `Video codec VP8 · room … (local diagnostics)` 가 보인다. 진단 판이 아니면 이름만 다르고 기본(H264) 방이다.
 - **표로 보기** — `npm run diag:video`(지난 30분) · `npm run diag:video -- --since 10 --room meet-<코드>`. 방(= 코덱)마다 보내는 쪽 · 받는 쪽 표를 낸다(값은 5초 줄들의 중앙값).
 - ★평균 QP 는 코덱마다 척도가 다르다 — H264 0~51 · VP8 0~127. 두 코덱의 QP 를 서로 견주지 말고 같은 방 안에서만 읽는다.
+- **초 단위 · 구간** — 같은 진단이 1초 표본(`kind:'video-sec'` — 보내는 층마다 그 1초의 평균 QP · kbps · fps · 제한 사유, 받는 쪽마다 디코딩 fps · freeze · 디코더 이름)도 남긴다. 화면 위 코덱 줄 끝의 **Mark** 버튼을 「가만히 → 흔들기 → 가만히」 바뀔 때마다 누르면(`kind:'video-mark'`) `npm run diag:video -- --timeline --room meet-<코드>` 가 구간마다 QP 중앙 / 최대 · kbps · fps · 제한 사유와 받는 쪽 freeze · 디코더 바뀜(하드웨어 → FFmpeg 대체)을 표로 낸다(`--secs` 면 초마다 줄도). 첫 Mark 전은 구간 0(시작 몫)이다.
 
 ## 실기 오디오 진단(로컬 판만)
 

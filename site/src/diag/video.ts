@@ -5,11 +5,15 @@
 //     → QP 가 높으면 인코더가 비트가 모자라 뭉갠 것, QP 가 낮은데 흐리면 원본(카메라 노출 · 초점) 쪽이다
 //   · 받는 쪽(사람마다) — decoderImplementation · 평균 QP · 받은 해상도 · fps · kbps · freeze · 손실 · 코덱
 //   · 그린 모양 — video 요소의 CSS 크기 · object-fit · devicePixelRatio → 원본 1 픽셀이 화면 몇 픽셀로 그려지나(scale) · 원본 중 보이는 몫(visible)
+// 초 단위 시간축(kind:'video-sec' — 1초 표본 다섯을 5초마다 한 줄로): 보내는 층마다 그 1초의 평균 QP(ΔqpSum/ΔframesEncoded) · kbps · fps · qualityLimitationReason,
+//   받는 쪽마다 그 1초의 디코딩 fps · freeze 늘어난 수 · 디코더 이름(하드웨어 → FFmpeg 대체가 그 순간 일어나는지). 움직일 때 QP 가 튀는지 본다.
+// 구간 표시(kind:'video-mark') — 진단 판 화면의 Mark 버튼. 「가만히 → 흔들기 → 가만히」 경계마다 눌러 scripts/diag-video.mjs --timeline 이 구간별로 가른다.
 // 값은 SDK 공개 표면만 쓴다(LocalTrack.getStats · RemoteTrack.getStats · mediaStreamTrack).
 import type { OxLensClient, Room } from '@oxlens/sdk'
 import { postRaw } from './probe'
 
 const EVERY_MS = 5000
+const SEC_MS = 1000
 
 type Row = Record<string, unknown>
 const num = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) ? v : null)
@@ -74,10 +78,62 @@ function elementOf(track: MediaStreamTrack | null): HTMLVideoElement | null {
   return null
 }
 
+/** 구간 경계 — 진단 판 Mark 버튼 */
+export function markVideo(o: { room: Room; userId: string; demo: string }, n: number): void {
+  postRaw({ kind: 'video-mark', demo: o.demo, room: o.room.id, user: o.userId, at: Date.now(), n })
+}
+
 export function startVideoDiag(o: { client: OxLensClient; room: Room; userId: string; demo: string }): () => void {
   const { client, room, userId, demo } = o
   const prev = new Map<string, Row>()
   let prevAt = performance.now()
+  // 초 단위 — 5초 기록과 따로 앞 표본을 든다
+  const prevSec = new Map<string, Row>()
+  let secAt = performance.now()
+  let secs: Row[] = []
+  const secTimer = setInterval(() => {
+    void (async () => {
+      const now = performance.now()
+      const dt = (now - secAt) / 1000
+      secAt = now
+      const tx: Row[] = []
+      for (const t of client.media.tracks) {
+        if (t.kind !== 'video') continue
+        const all = rows(await t.getStats().catch(() => new Map() as unknown as RTCStatsReport))
+        for (const s of all.values()) {
+          if (s['type'] !== 'outbound-rtp') continue
+          const key = `tx:${String(s['ssrc'])}`
+          const p = prevSec.get(key)
+          prevSec.set(key, s)
+          const frames = d(s, p, 'framesEncoded')
+          const bytes = d(s, p, 'bytesSent')
+          tx.push({
+            rid: s['rid'] ?? null, qp: frames ? r1((d(s, p, 'qpSum') ?? NaN) / frames) : null,
+            kbps: bytes !== null && dt > 0 ? Math.round((bytes * 8) / dt / 1000) : null,
+            fps: frames !== null && dt > 0 ? r1(frames / dt) : null, limit: s['qualityLimitationReason'] ?? null,
+            h: num(s['frameHeight']),
+          })
+        }
+      }
+      const rx: Row[] = []
+      for (const t of room.tracks) {
+        if (t.kind !== 'video' || t.type !== 'individual') continue
+        const all = rows(await t.getStats().catch(() => new Map() as unknown as RTCStatsReport))
+        for (const s of all.values()) {
+          if (s['type'] !== 'inbound-rtp') continue
+          const key = `rx:${String(s['ssrc'])}`
+          const p = prevSec.get(key)
+          prevSec.set(key, s)
+          const frames = d(s, p, 'framesDecoded')
+          rx.push({
+            from: t.userId ?? null, fps: frames !== null && dt > 0 ? r1(frames / dt) : null, freezes: d(s, p, 'freezeCount'),
+            qp: frames ? r1((d(s, p, 'qpSum') ?? NaN) / frames) : null, decoder: s['decoderImplementation'] ?? null, h: num(s['frameHeight']),
+          })
+        }
+      }
+      if (tx.length || rx.length) secs.push({ at: Date.now(), tx, rx })
+    })()
+  }, SEC_MS)
   const timer = setInterval(() => {
     void (async () => {
       const now = performance.now()
@@ -131,7 +187,11 @@ export function startVideoDiag(o: { client: OxLensClient; room: Room; userId: st
         }
       }
       if (tx.length || rx.length) postRaw({ kind: 'video', demo, room: room.id, roomCodec: room.mediaCodecs.video ?? null, user: userId, ua: navigator.userAgent, at: Date.now(), viewport: `${innerWidth}x${innerHeight}`, tx, rx })
+      if (secs.length) {
+        postRaw({ kind: 'video-sec', demo, room: room.id, roomCodec: room.mediaCodecs.video ?? null, user: userId, ua: navigator.userAgent, secs })
+        secs = []
+      }
     })()
   }, EVERY_MS)
-  return () => clearInterval(timer)
+  return () => { clearInterval(timer); clearInterval(secTimer) }
 }
