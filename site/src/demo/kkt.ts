@@ -1,4 +1,4 @@
 // author: kodeholic (powered by Claude)
 import { mountDemo } from './shell'
 
-mountDemo('kkt')
+mountDemo('kkt', { dash: 'ptt' })

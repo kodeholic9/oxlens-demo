@@ -4,10 +4,14 @@
 //   full 이면 상대에게 내 개인 소리 트랙이 살아나고(active) 발언권 없이 들린다. half 로 돌아가면 그 트랙이 잠들고 소리는 다시 발언권을 따른다.
 // · 영상은 전이중 카메라 하나(client.media.enableCamera · 단일 레이어) — 켜면 상대 격자에 칸이 생기고 끄면(stop) 사라진다. 영상무전(반이중 영상)은 넣지 않는다(20260624 보류).
 // · 에코 봇은 음성 에코의 bots/echo 를 그대로 쓴다 — 앱 서버 POST /bot 이 이 방에 들인다. 봇은 발언권으로 들은 말만 되돌려 준다(full duplex 소리는 되돌리지 않는다).
+// · 손을 떼면 곧바로 놓지 않고 말끝까지 더 보낸 뒤 놓는다(./tail.ts — 에코와 같은 처리 · 실측 근거는 그 머리). full duplex 에는 놓을 발언권이 없어 쓰지 않는다.
+// · 늦은 호 진입(계기판 · 3GPP TS 22.179 KPI 4a) — 다른 사람이 말하는 중에 들어왔으면, 방 입장 요청(joinAt)부터 그 말의 첫 패킷이 이 브라우저에 닿을 때까지.
 // 값은 SDK 공개 표면만 쓴다(room.ptt · client.media · LocalTrack · RemoteTrack).
 import { OxLensError, type LocalTrack, type PttState, type RemoteTrack } from '@oxlens/sdk'
 import { el } from '../chrome'
+import { noteTail } from '../diag/probe'
 import { bindHold } from './hold'
+import { TailHold } from './tail'
 import { mountDemo, Notice, type Joined } from './shell'
 import { Tiles } from './tiles'
 
@@ -40,6 +44,11 @@ const BOT_ERROR: Record<string, string> = {
   bot_failed: '에코 봇을 시작하지 못했습니다. 잠시 뒤 다시 시도해 주세요.',
   bot_busy: '지금은 에코 봇을 이용하는 분이 많습니다. 잠시 뒤 다시 시도해 주세요.',
 }
+
+const LATE_POLL_MS = 20
+/** 들어간 뒤 이 안에 남의 말이 알려지면 「들어올 때 이미 말하는 중」으로 본다(입장 응답의 발언권 상태) */
+const LATE_SPEAKER_MS = 500
+const LATE_GIVE_UP_MS = 5000
 
 async function summonBot(code: string): Promise<void> {
   const r = await fetch('/bot', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ demo: 'ptt', code }) })
@@ -112,6 +121,10 @@ function ptt(j: Joined): () => void {
   let camBusy = false
   let botBusy = false
   const offs: (() => void)[] = []
+  /** 들어간 뒤 처음 알려진 남의 말 시각 — 늦은 호 진입 판단 */
+  let lateSpeakerAt: number | null = null
+  // 손을 뗀 뒤 말끝까지 더 보내고 놓는다(./tail.ts)
+  const tail = new TailHold(() => mic?.mediaStreamTrack ?? null)
 
   const fail = (text: string | null): void => { err.hidden = text === null; err.textContent = text ?? '' }
   const describe = (e: unknown): string => (e instanceof Notice ? e.message : e instanceof OxLensError ? e.name : String(e))
@@ -167,16 +180,25 @@ function ptt(j: Joined): () => void {
 
   const down = (): void => {
     void client.media.startAudio().catch(() => undefined)
+    // 말끝을 이어 보내는 동안 다시 눌렀다 — 놓지 않고 그대로 이어 말한다
+    if (tail.hanging) { tail.cancel(); holding = true; return }
     const v = view()
     if (holding || (v !== 'idle' && v !== 'queued' && v !== 'requesting')) return
     holding = true
     fail(null)
+    tail.start()
     floor.press({ source: 'user' }).catch((e: unknown) => { if (e instanceof OxLensError) fail(`말하기를 시작하지 못했습니다 — ${e.name}`) })
   }
   const up = (): void => {
     if (!holding) return
     holding = false
-    void floor.release().catch(() => undefined)
+    // 허가 전이면(아직 말을 못 했다) 곧바로 놓는다
+    if (floor.state.phase !== 'has_permission') { void floor.release().catch(() => undefined); return }
+    void tail.finish().then((r) => {
+      noteTail(r)
+      if (r.reason === 'canceled') return
+      void floor.release().catch(() => undefined)
+    })
   }
 
   const setDuplex = async (d: 'full' | 'half'): Promise<void> => {
@@ -184,7 +206,8 @@ function ptt(j: Joined): () => void {
     switching = true
     fail(null)
     draw()
-    if (holding) { holding = false; await floor.release().catch(() => undefined) }
+    tail.cancel()
+    if (holding || floor.state.phase === 'has_permission') { holding = false; await floor.release().catch(() => undefined) }
     try {
       await mic.setDuplex(d)
     } catch (e) {
@@ -250,14 +273,42 @@ function ptt(j: Joined): () => void {
   offs.push(() => document.removeEventListener('pointerdown', wake))
 
   offs.push(floor.on('state', () => draw()))
-  offs.push(floor.on('speaker', (e) => { speaker = e.userId; draw() }))
+  offs.push(floor.on('speaker', (e) => {
+    speaker = e.userId
+    if (e.userId !== null && e.userId !== userId && lateSpeakerAt === null) lateSpeakerAt = performance.now()
+    draw()
+  }))
   offs.push(floor.on('denied', () => fail('지금은 말할 수 없습니다. 다른 사람이 말을 마친 뒤 다시 눌러 주세요.')))
-  offs.push(floor.on('revoked', () => fail('말하기가 중단되었습니다. 다시 눌러 주세요.')))
+  offs.push(floor.on('revoked', () => { tail.cancel(); holding = false; fail('말하기가 중단되었습니다. 다시 눌러 주세요.') }))
   offs.push(floor.on('granted', () => fail(null)))
   offs.push(room.on('participants', () => draw()))
   offs.push(client.on('audioPlayback', (ok) => { sound.hidden = ok }))
   offs.push(dash.onGrant((g) => { grant.hidden = false; grant.textContent = `말하기 허가까지 ${g.ms.toFixed(0)} ms${g.queued ? ' (차례 기다림 포함)' : ''}` }))
   tiles.follow(room, drawTalkers)
+
+  // 늦은 호 진입 — 들어간 직후 남의 말이 이미 흐르고 있었으면 첫 패킷 도착까지를 잰다
+  const joinedAt = performance.now()
+  let lateDone = false
+  const lateTick = setInterval(() => {
+    const t = room.tracks.find((x) => x.type === 'slot' && x.kind === 'audio')
+    if (lateDone) return
+    if (performance.now() - joinedAt > LATE_GIVE_UP_MS || (lateSpeakerAt === null && performance.now() - joinedAt > LATE_SPEAKER_MS) || (lateSpeakerAt !== null && lateSpeakerAt - joinedAt > LATE_SPEAKER_MS)) {
+      lateDone = true; clearInterval(lateTick); return
+    }
+    if (!t || lateSpeakerAt === null) return
+    void t.getStats().then((rep) => {
+      if (lateDone) return
+      let at: number | null = null
+      rep.forEach((s: { type?: string; kind?: string; packetsReceived?: number; lastPacketReceivedTimestamp?: number }) => {
+        if (s.type === 'inbound-rtp' && s.kind === 'audio' && (s.packetsReceived ?? 0) > 0) at = typeof s.lastPacketReceivedTimestamp === 'number' ? s.lastPacketReceivedTimestamp - performance.timeOrigin : performance.now()
+      })
+      if (at === null) return
+      lateDone = true
+      clearInterval(lateTick)
+      dash.noteLateEntry(Math.max(0, (at as number) - j.joinAt))
+    }).catch(() => undefined)
+  }, LATE_POLL_MS)
+  offs.push(() => clearInterval(lateTick))
 
   floor.enable(j.capture ? { capture: j.capture } : undefined)
     .then(() => {
@@ -276,8 +327,9 @@ function ptt(j: Joined): () => void {
 
   return () => {
     offs.forEach((off) => off())
+    tail.close()
     tiles.dispose()
   }
 }
 
-mountDemo('ptt', { onJoined: ptt })
+mountDemo('ptt', { onJoined: ptt, dash: 'ptt' })

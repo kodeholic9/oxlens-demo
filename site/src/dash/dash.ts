@@ -1,19 +1,29 @@
 // author: kodeholic (powered by Claude)
-// 접는 성능 계기판 — 모든 데모 공통. 값은 SDK 가 이미 주는 것만 쓴다:
-//   · 서버별 발행 · 수신 · 망 지표 = client.diagnostics.on('stats')(SDK:RULE-DIAG-STATS)
+// 성능 계기판 — 모든 데모 공통. 값은 SDK 가 이미 주는 것만 쓴다(서버 · SDK 수정 없음 · context 202611/20261129a §7-3):
+//   · 서버별 발행 · 수신 · 망 지표 = client.diagnostics.on('stats')(SDK:RULE-DIAG-STATS) · 보내는 쪽 손실 = LocalTrack.getStats() 의 remote-inbound-rtp
 //   · 연결 품질 등급 = client.session.quality · session 사건(SDK:RULE-DIAG-QUALITY — 여러 서버면 최악값)
-//   · 누름 → 허가 ms = 발언권 상태(PttState) 바뀜 시각을 여기서 잰다
-// 접힌 한 줄(등급 · RTT · 손실 · 누름→허가) / 펴면 서버별 수치와 최근 60초 선 그래프. 그래프 칸은 이 계기판이 받은 값을 쌓는다.
-// 좁은 화면은 아래에서 올라오는 시트, 넓은 화면은 오른쪽 옆 패널(배치는 style.css 의 .dash).
+//   · PTT 접근 시간 = 발언권 상태(PttState) 바뀜 시각을 여기서 잰다 · 에코 말 앞뒤 손실 · 늦은 호 진입은 데모 페이지가 재어 넘긴다
+// 판정은 공개 표준 원문에서 대조한 기준만 쓴다(./standards.ts). 기준이 없는 지표는 값만 두고 「표준 기준 없음」.
+// 꼴(부장님 20261129 「계기판이 화면을 많이 차지해서 동작하면서 보기 어려움」):
+//   · 상태 띠 — 데모 칸 맨 위에 붙어 있는 한 줄(sticky). 그 데모의 핵심 판정 셋만. 흐름 안에 자리를 차지하므로 버튼 · 영상 · 입력칸을 덮지 않는다
+//   · 상세 — 띠를 누르면 펴진다. 좁은 화면은 페이지 아래로 흘러가는 절, 넓은 화면은 오른쪽 칸(덮지 않고 본문이 비켜선다)
+//   · 그래프 — 데모마다 뜻 있는 것만(에코 = 말할 때마다 한 줄 · 무전 = 누를 때마다 접근 시간 막대 · 회의 = 받는 해상도 · FPS 시간축)
 import type { OxLensClient, Ptt, PttState, Quality } from '@oxlens/sdk'
 import { el } from '../chrome'
-import { drawChart, type Series } from './chart'
+import { drawBars, drawChart } from './chart'
+import type { Clip } from './clip'
+import { ACCESS, CLIPPING, LATE_ENTRY, MARK_SIGN, MARK_TEXT, P95_MIN_SAMPLES, VIDEO_LOSS, VOICE_LOSS, p95, type Mark, type Standard } from './standards'
 import { derive, parseStats, type Sample, type ServerRaw } from './stats'
+
+export type DashKind = 'echo' | 'ptt' | 'meet'
 
 const WINDOW_MS = 60_000
 const KEEP_MS = WINDOW_MS + 5_000
-const GRANTS_KEPT = 5
+const KEPT = 100
+const TURNS_SHOWN = 10
+const BARS_SHOWN = 20
 const OPEN_KEY = 'oxlens-demo.dash.open'
+const WIDE = '(min-width: 960px)'
 
 const QUALITY: Record<Quality, string> = { excellent: 'Excellent', good: 'Good', poor: 'Poor', lost: 'Lost' }
 
@@ -28,6 +38,32 @@ export interface Grant {
   readonly queued: boolean
 }
 
+/** 에코 한 번 — clip 이 null 이면 잴 수 없었다(why) */
+export interface Turn {
+  readonly accessMs: number | null
+  readonly clip: Clip | null
+  readonly why?: 'no-frames' | 'unmatched'
+}
+
+interface Uplink {
+  audioLost: number
+  audioSent: number
+  videoLost: number
+  videoSent: number
+}
+
+/** 판정 한 칸 */
+interface Item {
+  readonly label: string
+  /** 상태 띠 이름 */
+  readonly short: string
+  readonly value: string
+  readonly shortValue: string
+  readonly mark: Mark
+  readonly std: Standard | null
+  readonly note?: string
+}
+
 const fmt = (v: number | null, digits = 0, unit = ''): string => (v === null ? '—' : `${v.toFixed(digits)}${unit}`)
 
 function readOpen(): boolean {
@@ -38,55 +74,100 @@ function writeOpen(open: boolean): void {
   try { localStorage.setItem(OPEN_KEY, open ? '1' : '0') } catch { /* 기억 못 해도 접힌 채로 정상 동작한다 */ }
 }
 
+/** p95 판정 — 표본이 모자라면 값은 보이되 「표본 부족」 */
+function percentileItem(std: Standard, short: string, values: readonly number[], unit: string, waitNote: string): Item {
+  const v = p95(values)
+  const n = values.length
+  if (v === null) return { label: std.label, short, value: '—', shortValue: '—', mark: 'wait', std, note: waitNote }
+  const mark: Mark = n < P95_MIN_SAMPLES ? 'few' : v < std.limit ? 'pass' : 'fail'
+  return {
+    label: std.label, short, std, mark,
+    value: `p95 ${v.toFixed(0)} ${unit} · n = ${n}${n ? ` · latest ${(values[values.length - 1] as number).toFixed(0)} ${unit}` : ''}`,
+    shortValue: `${v.toFixed(0)}${unit}`,
+    ...(mark === 'few' ? { note: `p95 판정은 ${P95_MIN_SAMPLES}회 이상부터 합니다(지금 ${n}회).` } : {}),
+  }
+}
+
+function lossItem(std: Standard, short: string, lost: { down: number; downN: number; up: number; upN: number }): Item {
+  const pct = (l: number, n: number): number | null => (n > 0 ? (l / n) * 100 : null)
+  const down = pct(lost.down, lost.downN)
+  const up = pct(lost.up, lost.upN)
+  if (down === null && up === null) return { label: std.label, short, value: '—', shortValue: '—', mark: 'wait', std }
+  const worst = Math.max(down ?? 0, up ?? 0)
+  return {
+    label: std.label, short, std, mark: worst < std.limit ? 'pass' : 'fail',
+    value: `down ${fmt(down, 1, ' %')} · up ${fmt(up, 1, ' %')} · ${lost.downN + lost.upN} packets`,
+    shortValue: `${worst.toFixed(1)}%`,
+  }
+}
+
 export class Dash {
-  private readonly root = el('aside', 'dash')
-  private readonly bar = el('button', 'dash-bar')
+  private readonly strip = el('button', 'dash-strip')
   private readonly dot = el('span', 'q-dot')
-  private readonly line = el('span', 'dash-line')
-  private readonly body = el('div', 'dash-body')
-  private readonly pttBox = el('section', 'dash-ptt')
-  private readonly servers = el('div', 'dash-servers')
+  private readonly chips = el('span', 'chips')
+  private readonly detail = el('section', 'dash-detail')
+  private readonly checks = el('ul', 'checks')
+  private readonly graph = el('figure', 'dash-graph')
+  private readonly other = el('dl', 'kv')
   private readonly note = el('p', 'dash-note muted')
   private readonly views = new Map<string, ServerView>()
   private readonly grants: Grant[] = []
+  private readonly turns: Turn[] = []
+  private readonly late: number[] = []
   private readonly grantFns = new Set<(g: Grant) => void>()
+  private readonly up: Uplink = { audioLost: 0, audioSent: 0, videoLost: 0, videoSent: 0 }
+  private client: OxLensClient | null = null
   private quality: Quality | null = null
-  /** PTT 를 쓰는 데모만 PTT grant latency 칸을 보인다(watchPtt 를 부른 동안) */
-  private pttWatched = 0
   private open = readOpen()
 
-  constructor(parent: HTMLElement = document.body) {
-    this.bar.type = 'button'
-    this.bar.setAttribute('aria-controls', 'dash-body')
-    this.body.id = 'dash-body'
+  constructor(private readonly kind: DashKind, stripParent: HTMLElement, detailParent: HTMLElement) {
+    this.strip.type = 'button'
+    this.strip.setAttribute('aria-controls', 'dash-detail')
+    this.detail.id = 'dash-detail'
     const chev = el('span', 'chev')
     chev.setAttribute('aria-hidden', 'true')
-    this.bar.append(this.dot, el('span', 'dash-title', 'Stats'), this.line, chev)
-    this.body.append(this.pttBox, this.servers, this.note)
-    this.root.append(this.bar, this.body)
-    this.root.setAttribute('aria-label', 'Stats panel')
-    parent.append(this.root)
-    document.body.classList.add('has-dash')
-    this.bar.addEventListener('click', () => this.setOpen(!this.open))
-    document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && this.open) this.setOpen(false) })
-    this.setOpen(this.open)
-    this.render()
+    this.strip.append(this.dot, this.chips, chev)
+    const head = el('div', 'dash-head')
+    const close = el('button', 'dash-close', 'Hide')
+    close.type = 'button'
+    head.append(el('h2', '', 'Measurements'), close)
+    const lede = el('p', 'muted dash-lede', '이 브라우저에서 잰 값입니다. 기준값은 공개 표준 문서의 수치이고, 기준이 없는 지표는 값만 보입니다.')
+    const otherHead = el('h3', 'dash-other', 'Other measurements · 표준 기준 없음')
+    const refs = el('p', 'dash-refs muted')
+    refs.textContent = 'Sources — 3GPP TS 22.179 V21.0.0 (MCPTT) §6.15 · ITU-T G.1010 (11/2001) Appendix I Table I.1'
+    this.detail.append(head, lede, this.checks, this.graph, otherHead, this.other, this.note, refs)
+    this.detail.setAttribute('aria-label', 'Measurements')
+    stripParent.prepend(this.strip)
+    detailParent.append(this.detail)
+    this.strip.addEventListener('click', () => this.setOpen(!this.open, true))
+    close.addEventListener('click', () => this.setOpen(false, false))
+    this.show(false)
+    this.setOpen(this.open, false)
+  }
+
+  /** 방에 든 동안만 보인다 */
+  show(on: boolean): void {
+    this.strip.hidden = !on
+    this.detail.hidden = !on || !this.open
+    document.documentElement.classList.toggle('dash-open', on && this.open)
   }
 
   /** client 의 stats · session 사건을 받는다 — 돌려준 함수로 뗀다 */
   attach(client: OxLensClient, intervalMs: number): () => void {
-    this.note.textContent = `Client-side WebRTC getStats · every ${intervalMs / 1000} s · charts show the last ${WINDOW_MS / 1000} s`
+    this.client = client
+    this.note.textContent = `WebRTC getStats every ${intervalMs / 1000} s`
     this.quality = client.session.state === 'active' ? client.session.quality : null
+    this.show(true)
     const offs = [
-      client.diagnostics.on('stats', (v) => this.onStats(v)),
+      client.diagnostics.on('stats', (v) => { this.onStats(v); void this.uplink() }),
       client.on('session', (s) => { this.quality = s.state === 'active' ? s.quality : null; this.render() }),
     ]
-    return () => offs.forEach((off) => off())
+    return () => { offs.forEach((off) => off()); if (this.client === client) this.client = null }
   }
 
   /**
-   * 누름 → 허가 — 쉬던 상태에서 요청이 움직인 첫 바뀜(마이크 준비 arming 또는 pending_request)부터 has_permission 까지.
-   * 사이에 큐(queued)를 거쳤으면 차례 기다림이 섞이므로 따로 표시한다. 허가 없이 쉬는 상태로 돌아가면(거절 · 취소 · 준비 실패) 버린다.
+   * PTT 접근 시간 — 쉬던 상태에서 요청이 움직인 첫 바뀜(마이크 준비 arming 또는 pending_request)부터 has_permission 까지.
+   * 사이에 큐(queued)를 거쳤으면 차례 기다림이 섞이므로 따로 표시하고 판정(p95)에서 뺀다. 허가 없이 쉬는 상태로 돌아가면(거절 · 취소 · 준비 실패) 버린다.
    */
   watchPtt(ptt: Ptt): () => void {
     let since: number | null = null
@@ -103,44 +184,61 @@ export class Dash {
       if (s.phase === 'queued') { queued = true; requested = true }
       if (s.phase === 'has_permission') {
         const g = { ms: now - since, queued }
-        this.grants.unshift(g)
+        this.grants.push(g)
+        if (this.grants.length > KEPT) this.grants.shift()
         this.grantFns.forEach((fn) => fn(g))
-        this.grants.length = Math.min(this.grants.length, GRANTS_KEPT)
         since = null
         this.render()
         return
       }
       if (idle(s) && (requested || s.lastEnd === 'arm_failed')) since = null
     }
-    this.pttWatched++
-    this.render()
     const off = ptt.on('state', on)
-    return () => { off(); this.pttWatched--; this.render() }
+    return () => off()
   }
 
-  /** 누름 → 허가가 잴 때마다 받는다(데모 화면이 같은 값을 보인다) — 돌려준 함수로 뗀다 */
+  /** 접근 시간을 잴 때마다 받는다(데모 화면이 같은 값을 보인다) — 돌려준 함수로 뗀다 */
   onGrant(fn: (g: Grant) => void): () => void {
     this.grantFns.add(fn)
     return () => { this.grantFns.delete(fn) }
+  }
+
+  /** 에코 한 번의 맞대기 결과 */
+  addTurn(t: Turn): void {
+    this.turns.push(t)
+    if (this.turns.length > KEPT) this.turns.shift()
+    this.render()
+  }
+
+  /** 진행 중인 말에 들어와 첫 소리까지(ms) */
+  noteLateEntry(ms: number): void {
+    this.late.push(ms)
+    this.render()
   }
 
   /** 방을 나가면 쌓은 값을 비운다 */
   reset(): void {
     this.views.clear()
     this.grants.length = 0
+    this.turns.length = 0
+    this.late.length = 0
+    Object.assign(this.up, { audioLost: 0, audioSent: 0, videoLost: 0, videoSent: 0 })
     this.quality = null
+    this.client = null
+    this.show(false)
     this.render()
   }
 
-  private setOpen(open: boolean): void {
+  private setOpen(open: boolean, reveal: boolean): void {
     this.open = open
-    this.root.dataset['open'] = open ? 'true' : 'false'
-    this.bar.setAttribute('aria-expanded', String(open))
-    this.bar.setAttribute('aria-label', open ? 'Collapse stats panel' : 'Expand stats panel')
-    this.body.hidden = !open
-    document.documentElement.classList.toggle('dash-open', open)
+    this.strip.setAttribute('aria-expanded', String(open))
+    this.strip.dataset['open'] = String(open)
+    this.detail.hidden = this.strip.hidden || !open
+    document.documentElement.classList.toggle('dash-open', !this.strip.hidden && open)
     writeOpen(open)
-    if (open) this.render()
+    this.render()
+    // 좁은 화면은 상세가 페이지 아래에 있다 — 펼 때 그 자리로 내려간다(되돌아오면 띠가 늘 위에 있다)
+    if (open && reveal && !matchMedia(WIDE).matches) this.detail.scrollIntoView({ behavior: 'smooth', block: 'start' })
   }
 
   private onStats(v: unknown): void {
@@ -158,90 +256,204 @@ export class Dash {
     this.render()
   }
 
+  /** 보내는 쪽 손실 — 내 트랙마다 상대(SFU)가 RTCP 로 알려 준 손실 누계 */
+  private async uplink(): Promise<void> {
+    const c = this.client
+    if (!c) return
+    const acc: Uplink = { audioLost: 0, audioSent: 0, videoLost: 0, videoSent: 0 }
+    await Promise.all(c.media.tracks.map(async (t) => {
+      const report = await t.getStats().catch(() => null)
+      report?.forEach((s: { type?: string; kind?: string; packetsSent?: number; packetsLost?: number }) => {
+        const video = s.kind === 'video'
+        if (s.type === 'outbound-rtp') { if (video) acc.videoSent += s.packetsSent ?? 0; else acc.audioSent += s.packetsSent ?? 0 }
+        if (s.type === 'remote-inbound-rtp') { const l = Math.max(0, s.packetsLost ?? 0); if (video) acc.videoLost += l; else acc.audioLost += l }
+      })
+    }))
+    if (this.client !== c) return
+    Object.assign(this.up, acc)
+  }
+
   private latest(): Sample[] {
     return [...this.views.values()].flatMap((v) => (v.samples.length ? [v.samples[v.samples.length - 1] as Sample] : []))
   }
 
-  private render(): void {
+  private items(): Item[] {
     const last = this.latest()
+    const sum = (pick: (s: Sample) => number): number => last.reduce((a, s) => a + pick(s), 0)
     const maxOf = (pick: (s: Sample) => number | null): number | null =>
       last.reduce<number | null>((m, s) => { const v = pick(s); return v === null ? m : Math.max(m ?? v, v) }, null)
+    const access = (): Item => percentileItem(ACCESS, 'Access', this.grants.filter((g) => !g.queued).map((g) => g.ms), 'ms', '버튼을 누를 때마다 잽니다.')
+    const voice = (): Item => lossItem(VOICE_LOSS, 'Loss', {
+      down: sum((s) => s.audioLost), downN: sum((s) => s.audioLost + s.audioRecv), up: this.up.audioLost, upN: this.up.audioSent,
+    })
+    const video = (): Item => lossItem(VIDEO_LOSS, 'Video loss', {
+      down: sum((s) => s.videoLost), downN: sum((s) => s.videoLost + s.videoRecv), up: this.up.videoLost, upN: this.up.videoSent,
+    })
+    const hasVideo = sum((s) => s.videoRecv) + this.up.videoSent > 0
+
+    if (this.kind === 'echo') return [access(), this.clipItem(), voice()]
+    if (this.kind === 'ptt') {
+      const late = percentileItem(LATE_ENTRY, 'Late entry', this.late, 'ms', '다른 사람이 말하는 중에 들어올 때만 잽니다(들어가기 요청부터 그 말의 첫 소리까지).')
+      return [access(), late, voice(), ...(hasVideo ? [video()] : [])]
+    }
+    const w = maxOf((s) => s.recvW)
+    const h = maxOf((s) => s.recvH)
+    const fps = maxOf((s) => s.fpsIn)
+    const layers = last.map((s) => s.layers).find((x) => x !== null) ?? null
+    const v = { ...voice(), short: 'Voice loss' }
+    return [
+      v, video(),
+      { label: 'Received video', short: 'Video', std: null, mark: 'none', value: h !== null ? `${fmt(w)}×${fmt(h)} · ${fmt(fps)} fps` : '—', shortValue: h !== null ? `${h}p ${fmt(fps)}fps` : '—' },
+      { label: 'Simulcast layers (sent)', short: 'Layers', std: null, mark: 'none', value: layers ?? '—', shortValue: layers ?? '—' },
+      { label: 'Freezes (received video)', short: 'Freezes', std: null, mark: 'none', value: String(sum((s) => s.freezes)), shortValue: String(sum((s) => s.freezes)) },
+    ]
+  }
+
+  /** 에코 말 앞뒤 손실 — 잰 것이 하나라도 손실이 있으면 미달(기준은 말마다 0 ms) */
+  private clipItem(): Item {
+    const std = CLIPPING
+    const done = this.turns.filter((t): t is Turn & { clip: Clip } => t.clip !== null)
+    if (!done.length) {
+      if (!this.turns.length) return { label: std.label, short: 'Clipping', std, mark: 'wait', value: '—', shortValue: '—', note: '말하고 손을 뗄 때마다, 보낸 말과 돌아온 말을 맞대어 잽니다.' }
+      const why = this.turns[this.turns.length - 1]?.why
+      return {
+        label: std.label, short: 'Clipping', std, mark: 'na', value: '—', shortValue: '—',
+        note: why === 'no-frames' ? '이 브라우저에서는 보낸 · 돌아온 음성 프레임을 읽을 수 없어 잴 수 없습니다.' : '보낸 말과 돌아온 말을 맞대지 못했습니다.',
+      }
+    }
+    const lossy = done.filter((t) => t.clip.startLossMs > 0 || t.clip.endLossMs > 0)
+    const worst = Math.max(...done.map((t) => Math.max(t.clip.startLossMs, t.clip.endLossMs)))
+    const latest = (done[done.length - 1] as Turn & { clip: Clip }).clip
+    const mid = done.reduce((a, t) => a + t.clip.midLostFrames, 0)
+    return {
+      label: std.label, short: 'Clipping', std, mark: lossy.length ? 'fail' : 'pass',
+      value: `latest start ${latest.startLossMs} ms · end ${latest.endLossMs} ms · clipped ${lossy.length} of ${done.length}`,
+      shortValue: `${worst}ms`,
+      note: `보낸 것은 이 브라우저의 인코더가 낸 음성 프레임입니다. 마이크 단에서 보내기 전에 잘린 말은 이 값에 들지 않습니다.${mid ? ` 중간에 빠진 프레임 ${mid}개.` : ''}`,
+    }
+  }
+
+  private render(): void {
     const q = this.quality
     this.dot.className = `q-dot ${q ?? 'none'}`
-    const g = this.grants[0]
-    this.line.textContent = [
-      q ? QUALITY[q] : 'Not connected',
-      `RTT ${fmt(maxOf((s) => s.rttMs), 0, 'ms')}`,
-      `Loss ${fmt(maxOf((s) => s.lossPct), 1, '%')}`,
-      ...(this.pttWatched > 0 ? [`PTT grant ${g ? `${fmt(g.ms, 0, 'ms')}${g.queued ? ' (queued)' : ''}` : '—'}`] : []),
-    ].join(' · ')
-    this.pttBox.hidden = this.pttWatched === 0
-    if (!this.open) return
-    this.renderPtt()
-    this.renderServers()
+    this.dot.title = q ? `Connection quality ${QUALITY[q]}` : 'Not connected'
+    const list = this.items()
+    const top = list.slice(0, 3)
+    this.chips.replaceChildren(...top.map((it) => {
+      const c = el('span', 'chip')
+      c.dataset['mark'] = it.mark
+      c.append(el('span', 'chip-k', it.short), el('span', 'chip-v', it.shortValue))
+      if (MARK_SIGN[it.mark]) c.append(el('span', 'chip-s', MARK_SIGN[it.mark]))
+      return c
+    }))
+    this.strip.setAttribute('aria-label', `${q ? QUALITY[q] : 'Not connected'} · ${top.map((it) => `${it.short} ${it.shortValue} ${MARK_TEXT[it.mark]}`).join(' · ')} · ${this.open ? 'hide' : 'show'} measurements`)
+    if (!this.open || this.detail.hidden) return
+    this.renderChecks(list)
+    this.renderGraph()
+    this.renderOther()
   }
 
-  private renderPtt(): void {
-    const h = el('h3', '', 'PTT grant latency')
-    const list = el('p', 'mono')
-    list.textContent = this.grants.length
-      ? this.grants.map((g) => `${g.ms.toFixed(0)} ms${g.queued ? ' (queued)' : ''}`).join('  ')
-      : 'Recorded each time a PTT press is granted the floor'
-    this.pttBox.replaceChildren(h, list)
+  private renderChecks(list: readonly Item[]): void {
+    this.checks.replaceChildren(...list.map((it) => {
+      const li = el('li', 'check')
+      li.dataset['mark'] = it.mark
+      const head = el('div', 'check-head')
+      head.append(el('span', 'check-name', it.label), el('span', 'badge', MARK_TEXT[it.mark]))
+      li.append(head, el('div', 'check-val mono', it.value))
+      if (it.std) li.append(el('div', 'check-std', `Standard ${it.std.target} · ${it.std.source}`))
+      if (it.note) li.append(el('div', 'check-note muted', it.note))
+      return li
+    }))
   }
 
-  private renderServers(): void {
-    if (!this.views.size) {
-      this.servers.replaceChildren(el('p', 'muted', 'Join a room to see per-server stats'))
-      return
+  private renderGraph(): void {
+    if (this.kind === 'echo') return this.turnTable()
+    if (this.kind === 'ptt') return this.accessBars()
+    return this.videoTimeline()
+  }
+
+  /** 에코 — 말할 때마다 한 줄(최근이 위) */
+  private turnTable(): void {
+    const cap = el('figcaption', '', 'Each turn — length · start / end loss · access time')
+    const table = el('table', 'turns mono')
+    const head = el('tr')
+    for (const h of ['#', 'Length', 'Start loss', 'End loss', 'Access']) head.append(el('th', '', h))
+    table.append(head)
+    const shown = this.turns.map((t, i) => ({ t, i: i + 1 })).slice(-TURNS_SHOWN).reverse()
+    for (const { t, i } of shown) {
+      const tr = el('tr')
+      const c = t.clip
+      const cell = (v: number | null, bad: boolean): HTMLTableCellElement => { const td = el('td', bad ? 'bad' : '', v === null ? '—' : `${v} ms`); return td }
+      tr.append(el('td', '', String(i)), cell(c ? c.sentMs : null, false), cell(c ? c.startLossMs : null, (c?.startLossMs ?? 0) > 0), cell(c ? c.endLossMs : null, (c?.endLossMs ?? 0) > 0),
+        cell(t.accessMs === null ? null : Math.round(t.accessMs), t.accessMs !== null && t.accessMs >= ACCESS.limit))
+      table.append(tr)
     }
-    const now = Date.now()
-    const boxes: HTMLElement[] = []
-    for (const [server, view] of this.views) {
-      const s = view.samples[view.samples.length - 1]
-      if (!s) continue
-      const box = el('section', 'dash-srv')
-      box.append(el('h3', '', `SFU ${server}`))
-      const kv = el('dl', 'kv')
-      const row = (k: string, v: string): void => { kv.append(el('dt', '', k), el('dd', 'mono', v)) }
-      row('RTT', fmt(s.rttMs, 0, ' ms'))
-      row('Packet loss', fmt(s.lossPct, 1, ' %'))
-      row('Bitrate out', fmt(s.sendKbps, 0, ' kbps'))
-      row('Bitrate in', fmt(s.recvKbps, 0, ' kbps'))
-      row('Available bandwidth', fmt(s.bweKbps, 0, ' kbps'))
-      row('Jitter', fmt(s.jitterMs, 1, ' ms'))
-      row('Jitter buffer', fmt(s.jbMs, 0, ' ms'))
-      row('Concealment', fmt(s.concealPct, 1, ' %'))
-      row('FPS out / in', `${fmt(s.fpsOut)} / ${fmt(s.fpsIn)}`)
-      row('Simulcast layers', s.layers ?? '—')
-      row('RTP streams out / in', `${s.pubCount} / ${s.subCount}`)
-      row('NACK recv / sent', `${s.nackIn} / ${s.nackOut}`)
-      row('PLI recv / sent', `${s.pliIn} / ${s.pliOut}`)
-      box.append(kv)
-      box.append(this.chart('RTT', 'ms', now, [{ label: 'RTT', cls: 'c1', values: view.samples.map((x) => ({ t: x.t, v: x.rttMs })) }]))
-      box.append(this.chart('Bitrate', 'kbps', now, [
-        { label: 'out', cls: 'c1', values: view.samples.map((x) => ({ t: x.t, v: x.sendKbps })) },
-        { label: 'in', cls: 'c2', values: view.samples.map((x) => ({ t: x.t, v: x.recvKbps })) },
-      ]))
-      boxes.push(box)
+    if (!shown.length) {
+      const tr = el('tr')
+      const td = el('td', 'muted', '말하고 손을 떼면 한 줄씩 쌓입니다')
+      td.colSpan = 5
+      tr.append(td)
+      table.append(tr)
     }
-    this.servers.replaceChildren(...boxes)
+    this.graph.replaceChildren(cap, table)
   }
 
-  private chart(title: string, unit: string, now: number, series: readonly Series[]): HTMLElement {
-    const fig = el('figure', 'chart')
+  /** 무전 — 누를 때마다 접근 시간 막대 · 300 ms 기준선 */
+  private accessBars(): void {
     const cap = el('figcaption')
     const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg')
     svg.setAttribute('role', 'img')
-    const top = drawChart(svg, series, now, WINDOW_MS)
-    svg.setAttribute('aria-label', `${title}, last ${WINDOW_MS / 1000} s, scale ${top} ${unit}`)
-    cap.append(el('span', '', title))
-    for (const s of series) {
-      const k = el('span', `key ${s.cls}`, s.label)
-      if (series.length > 1) cap.append(k)
+    const shown = this.grants.slice(-BARS_SHOWN)
+    const top = drawBars(svg, shown.map((g) => ({ v: g.ms, cls: g.queued ? 'queued' : g.ms < ACCESS.limit ? 'ok' : 'over' })), ACCESS.limit, BARS_SHOWN)
+    svg.setAttribute('aria-label', `PTT access time per press, last ${shown.length}, line at ${ACCESS.limit} ms, scale ${top} ms`)
+    cap.append(el('span', '', 'PTT access time per press'), el('span', 'key limit', `${ACCESS.limit} ms`), el('span', 'key queued', 'queued'), el('span', 'top mono', `${top} ms`))
+    this.graph.replaceChildren(cap, svg)
+  }
+
+  /** 회의 — 받는 영상 높이(px) · FPS, 해상도가 바뀐 때 세로 표시(받는 simulcast 층이 바뀐 때) */
+  private videoTimeline(): void {
+    const now = Date.now()
+    const view = [...this.views.values()][0]
+    const samples = view?.samples ?? []
+    const changes: number[] = []
+    let prevH: number | null = null
+    for (const s of samples) {
+      if (s.recvH !== null && prevH !== null && s.recvH !== prevH) changes.push(s.t)
+      if (s.recvH !== null) prevH = s.recvH
     }
-    cap.append(el('span', 'top mono', `${top} ${unit}`))
-    fig.append(cap, svg)
-    return fig
+    const fig = (title: string, unit: string, values: { t: number; v: number | null }[], markers: number[]): HTMLElement => {
+      const f = el('div', 'chart')
+      const cap = el('div', 'chart-cap')
+      const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg')
+      svg.setAttribute('role', 'img')
+      const top = drawChart(svg, [{ label: title, cls: 'c1', values }], now, WINDOW_MS, markers)
+      svg.setAttribute('aria-label', `${title}, last ${WINDOW_MS / 1000} s, scale ${top} ${unit}`)
+      cap.append(el('span', '', title), el('span', 'top mono', `${top} ${unit}`))
+      f.append(cap, svg)
+      return f
+    }
+    const cap = el('figcaption', '', `Received video, last ${WINDOW_MS / 1000} s — marks show resolution (layer) changes: ${changes.length}`)
+    this.graph.replaceChildren(cap,
+      fig('Received height', 'px', samples.map((s) => ({ t: s.t, v: s.recvH })), changes),
+      fig('FPS in', 'fps', samples.map((s) => ({ t: s.t, v: s.fpsIn })), changes))
+  }
+
+  /** 기준 없는 지표 — 값만 */
+  private renderOther(): void {
+    const last = this.latest()
+    const maxOf = (pick: (s: Sample) => number | null): number | null =>
+      last.reduce<number | null>((m, s) => { const v = pick(s); return v === null ? m : Math.max(m ?? v, v) }, null)
+    const sumOf = (pick: (s: Sample) => number | null): number | null =>
+      last.reduce<number | null>((m, s) => { const v = pick(s); return v === null ? m : (m ?? 0) + v }, null)
+    const rows: [string, string][] = [
+      ['Connection quality', this.quality ? QUALITY[this.quality] : 'Not connected'],
+      ['RTT', fmt(maxOf((s) => s.rttMs), 0, ' ms')],
+      ['Jitter', fmt(maxOf((s) => s.jitterMs), 1, ' ms')],
+      ['Jitter buffer', fmt(maxOf((s) => s.jbMs), 0, ' ms')],
+      ['Concealment', fmt(maxOf((s) => s.concealPct), 1, ' %')],
+      ['Bitrate out / in', `${fmt(sumOf((s) => s.sendKbps), 0)} / ${fmt(sumOf((s) => s.recvKbps), 0)} kbps`],
+    ]
+    if (this.kind !== 'echo') rows.push(['FPS out / in', `${fmt(maxOf((s) => s.fpsOut))} / ${fmt(maxOf((s) => s.fpsIn))}`])
+    this.other.replaceChildren(...rows.flatMap(([k, v]) => [el('dt', '', k), el('dd', 'mono', v)]))
   }
 }

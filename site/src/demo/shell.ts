@@ -4,7 +4,7 @@
 import { createClient, OxLensError, type OxLensClient, type Participant, type Room, type SessionState } from '@oxlens/sdk'
 import { DEMOS, type Demo, type DemoId } from '../catalog'
 import { el, mountChrome } from '../chrome'
-import { Dash } from '../dash/dash'
+import { Dash, type DashKind } from '../dash/dash'
 import { installTap, startDiag, type Ab } from '../diag/probe'
 import { Invite } from './invite'
 
@@ -38,14 +38,18 @@ export interface Joined {
   readonly dash: Dash
   /** 데모 기능을 그릴 칸(참가자 목록 위) */
   readonly slot: HTMLElement
+  /** 방 입장 요청(room join)을 보낸 시각(performance.now) — 늦은 호 진입을 이 시각부터 잰다 */
+  readonly joinAt: number
   /** 진단 판에서 고른 마이크 처리(AEC · NS · AGC) — 마이크를 켤 때 이대로 넘긴다 · 진단 판이 아니면 없다(SDK 기본) */
   readonly capture?: { readonly echoCancellation: boolean; readonly noiseSuppression: boolean; readonly autoGainControl: boolean }
 }
 
 export interface DemoHooks {
   onJoined?(j: Joined): (() => void) | Promise<() => void>
-  /** false = PTT 를 안 쓰는 데모(계기판의 PTT grant latency 칸을 숨긴다) */
-  ptt?: boolean
+  /** 계기판 꼴 — 판정 지표 · 그래프가 데모마다 다르다(dash/dash.ts) */
+  dash: DashKind
+  /** 에코처럼 보낸 · 돌아온 음성 프레임을 읽어야 하는 데모 — 진단 판이 아니어도 프레임 통과 변환을 건다(diag/probe.ts installTap) */
+  frames?: boolean
 }
 
 /** 앱 서버가 알려 준 오류 코드 → 일반어 문구(그대로 보인다) */
@@ -95,7 +99,7 @@ function describe(e: unknown): string {
   return e instanceof Error ? e.message : String(e)
 }
 
-export function mountDemo(id: DemoId, hooks: DemoHooks = {}): void {
+export function mountDemo(id: DemoId, hooks: DemoHooks): void {
   mountChrome()
   const demo = DEMOS.find((d) => d.id === id) as Demo
   document.title = `${demo.title} · OxLens 데모`
@@ -162,8 +166,12 @@ export function mountDemo(id: DemoId, hooks: DemoHooks = {}): void {
   err.setAttribute('role', 'alert')
   err.hidden = true
 
-  main.append(head, form, err, live)
-  const dash = new Dash()
+  // 넓은 화면에서 계기판 상세가 오른쪽 칸으로 서도록 본문을 한 칸에 묶는다(style.css .demo-main)
+  const body = el('div', 'demo-main')
+  body.append(head, form, err, live)
+  main.append(body)
+  // 상태 띠는 데모 칸 맨 위(sticky) · 상세는 본문 아래(좁은 화면) 또는 오른쪽 칸(넓은 화면)
+  const dash = new Dash(hooks.dash, live, main)
 
   let client: OxLensClient | null = null
   let room: Room | null = null
@@ -190,7 +198,7 @@ export function mountDemo(id: DemoId, hooks: DemoHooks = {}): void {
   const enter = async (userId: string, code: string | null): Promise<void> => {
     let t = await ticket(id, userId, code)
     // 진단은 데모를 막지 않는다 — 못 걸면 재지 않고 그대로 들어간다
-    if (t.diag) { try { installTap() } catch (e) { console.warn('[diag] 계측을 걸지 못함', e) } }
+    if (t.diag || hooks.frames) { try { installTap() } catch (e) { console.warn('[diag] 계측을 걸지 못함', e) } }
     const ab = t.diag ? readAb() : null
     if (ab) { try { localStorage.setItem(AB_KEY, JSON.stringify(ab)) } catch { /* 기억 못 해도 된다 */ } }
     // DTX 는 SDK 공개 옵션(opusFmtpDefault · 받는 쪽 선호 — SDK 정의서 오디오 인코딩)으로만 바꾼다
@@ -212,6 +220,7 @@ export function mountDemo(id: DemoId, hooks: DemoHooks = {}): void {
     } catch (e) {
       if (e instanceof OxLensError && e.code === 2003) { await refresh(); await c.connect() } else throw e
     }
+    const joinAt = performance.now()
     const r = await c.join(t.roomId, { mode: 'talk' })
     room = r
     if (t.diag) { try { offs.push(startDiag({ client: c, room: r, userId, demo: id, ab: ab ?? { dtx: true, aec: true, ns: true, agc: true } })) } catch (e) { console.warn('[diag] 계측을 시작하지 못함', e) } }
@@ -225,8 +234,8 @@ export function mountDemo(id: DemoId, hooks: DemoHooks = {}): void {
     drawRoster(r.participants, userId)
     offs.push(r.on('participants', (list) => drawRoster(list, userId)))
     offs.push(r.on('forced', (e) => { showError(`방에서 퇴장되었습니다 — ${e.cause}`); void close() }))
-    if (hooks.ptt !== false) offs.push(dash.watchPtt(r.ptt))
-    if (hooks.onJoined) offs.push(await hooks.onJoined({ client: c, room: r, userId, ticket: t, dash, slot, ...(ab ? { capture: { echoCancellation: ab.aec, noiseSuppression: ab.ns, autoGainControl: ab.agc } } : {}) }))
+    if (hooks.dash !== 'meet') offs.push(dash.watchPtt(r.ptt))
+    if (hooks.onJoined) offs.push(await hooks.onJoined({ client: c, room: r, userId, ticket: t, dash, slot, joinAt, ...(ab ? { capture: { echoCancellation: ab.aec, noiseSuppression: ab.ns, autoGainControl: ab.agc } } : {}) }))
   }
 
   form.addEventListener('submit', (ev) => {

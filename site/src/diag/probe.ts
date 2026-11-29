@@ -9,6 +9,7 @@
 //   · 내가 누르는 동안 보낸 프레임의 간격 분포(송신 쪽)
 //   · 기기 — UA · 입출력 장치 · 마이크 설정 · AudioContext 출력 지연
 // 기록은 앱 서버 POST /diag 로 한 줄씩 보낸다(.local/log/diag.jsonl).
+// 프레임 통과 변환(installTap)만은 진단 판이 아니어도 에코 페이지가 건다 — 계기판의 말 앞뒤 손실(dash/clip.ts)이 보낸 · 돌아온 프레임을 읽는다(framing · audioFrames).
 import type { OxLensClient, Room } from '@oxlens/sdk'
 
 interface Frame {
@@ -16,6 +17,8 @@ interface Frame {
   readonly seq: number | null
   readonly bytes: number
   readonly at: number
+  /** 페이로드 지문(앞 24 · 뒤 8 바이트 + 길이 · FNV-1a) — 에코 말 앞뒤 손실 맞대기(dash/clip.ts)에 쓴다 */
+  readonly h: number
 }
 
 interface Tap {
@@ -53,7 +56,12 @@ const WORKER = `onrtctransform = (e) => {
   t.readable.pipeThrough(new TransformStream({ transform(f, c) {
     if (f instanceof RTCEncodedAudioFrame) {
       const m = f.getMetadata()
-      postMessage({ id: t.options.id, ts: m.rtpTimestamp ?? f.timestamp, seq: m.sequenceNumber ?? null, bytes: f.data.byteLength, at: performance.timeOrigin + performance.now() })
+      const d = new Uint8Array(f.data)
+      let h = 2166136261 ^ d.length
+      const mix = (b) => { h ^= b; h = Math.imul(h, 16777619) }
+      for (let i = 0; i < Math.min(24, d.length); i++) mix(d[i])
+      for (let i = Math.max(24, d.length - 8); i < d.length; i++) mix(d[i])
+      postMessage({ id: t.options.id, ts: m.rtpTimestamp ?? f.timestamp, seq: m.sequenceNumber ?? null, bytes: d.length, at: performance.timeOrigin + performance.now(), h: h >>> 0 })
     }
     c.enqueue(f)
   } })).pipeTo(t.writable)
@@ -81,6 +89,18 @@ function tap(x: RTCRtpSender | RTCRtpReceiver, dir: 'tx' | 'rx', pc: RTCPeerConn
   taps.push({ id: taps.length, dir, x, frames: [], pc, framed })
 }
 
+const open = (t: Tap): boolean => t.pc?.connectionState !== 'closed' && t.pc?.signalingState !== 'closed'
+
+/** 프레임을 읽고 있는가 — 이 방향에 통과 변환이 걸린 줄이 하나라도 있나(없으면 기기 미지원이거나 다른 계측이 먼저 걸었다) */
+export function framing(dir: 'tx' | 'rx'): boolean {
+  return taps.some((t) => t.dir === dir && t.framed && open(t))
+}
+
+/** 열린 연결의 음성 프레임 — at 이 [from, to] 안인 것(시각은 performance.timeOrigin 기준 ms) */
+export function audioFrames(dir: 'tx' | 'rx', from: number, to: number): Frame[] {
+  return taps.filter((t) => t.dir === dir && open(t)).flatMap((t) => t.frames.filter((f) => f.at >= from && f.at <= to))
+}
+
 /** 이 기기에서 쓸 수 있는 것 — 진단 기록 첫 줄(device)에 싣는다 */
 export function support(): Record<string, unknown> {
   return {
@@ -102,7 +122,7 @@ export function installTap(): void {
   if (worker) worker.onmessage = (e: MessageEvent<Frame & { id: number }>) => {
     const t = taps[e.data.id]
     if (!t) return
-    t.frames.push({ ts: e.data.ts, seq: e.data.seq, bytes: e.data.bytes, at: e.data.at })
+    t.frames.push({ ts: e.data.ts, seq: e.data.seq, bytes: e.data.bytes, at: e.data.at, h: e.data.h })
     const cut = e.data.at - KEEP_MS
     while (t.frames.length && (t.frames[0]?.at ?? 0) < cut) t.frames.shift()
   }

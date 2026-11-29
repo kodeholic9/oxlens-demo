@@ -5,15 +5,32 @@
 //   · 목소리가 돌아오기까지 = 허가를 쥔 채 손을 뗀 때부터 돌아온 소리의 첫 패킷 도착까지 — 받는 트랙 getStats 를 20ms 마다 보고, 패킷 수가 처음 는 보고의
 //     `lastPacketReceivedTimestamp`(그 묶음의 마지막 패킷 도착 시각 · 페이지와 같은 시계)를 쓴다. 크로뮴은 수가 묶음으로 늘어(약 50ms 간격) 묶음 안 첫 패킷보다
 //     최대 그 묶음 길이만큼 크게 나온다. 그 필드가 없으면 처음 는 것을 본 시각.
-// 값은 SDK 공개 표면만 쓴다(room.ptt 의 state · speaker 사건 · RemoteTrack.getStats).
+// 말할 때마다 계기판에 한 줄(dash.addTurn): 보낸 음성 프레임과 돌아온 되울림 프레임을 내용으로 맞대어 말 앞 · 말 끝 손실을 낸다(../dash/clip.ts · 기준 3GPP TS 22.179 R-6.15.3.2-016 · -017 0 ms).
+//   보낸 창 = 누른 때 ~ 실제로 놓은 때 + 500ms · 돌아온 창 = 손을 뗀 때 ~ 되울림이 끝난 때 + 1s(check:echo 와 같은 창).
+// 값은 SDK 공개 표면만 쓴다(room.ptt 의 state · speaker 사건 · RemoteTrack.getStats). 프레임은 이 페이지가 건 통과 변환(../diag/probe.ts)으로 읽는다.
 import { OxLensError, type PttState, type RemoteTrack } from '@oxlens/sdk'
 import { el } from '../chrome'
-import { noteTail } from '../diag/probe'
+import { measureClip } from '../dash/clip'
+import { audioFrames, framing, noteTail } from '../diag/probe'
 import { mountDemo, type Joined } from './shell'
 import { TailHold } from './tail'
 
 const RETURN_POLL_MS = 20
 const RETURN_GIVE_UP_MS = 15_000
+/** 되울림이 끝난 뒤 늦게 닿는 프레임을 기다리는 시간 */
+const SETTLE_MS = 1000
+/** 놓은 뒤 이만큼 되울림이 안 오면 그 판은 버린다(봇이 들은 것이 없다) */
+const TURN_GIVE_UP_MS = 20_000
+const abs = (): number => performance.timeOrigin + performance.now()
+
+interface PendingTurn {
+  readonly pressAt: number
+  readonly liftAt: number
+  readonly releaseAt: number
+  readonly accessMs: number | null
+  echoing: boolean
+  readonly expire: ReturnType<typeof setTimeout>
+}
 
 type View = 'preparing' | 'idle' | 'requesting' | 'talking' | 'echoing' | 'blocked' | 'ended'
 
@@ -90,6 +107,21 @@ function echo(j: Joined): () => void {
   // 손을 뗀 뒤 말끝까지 더 보내고 놓는다(./tail.ts — 실측 근거는 그 머리)
   const tail = new TailHold(() => client.media.tracks.find((t) => t.kind === 'audio')?.mediaStreamTrack ?? null)
   let watch = 0
+  // 이번 판 — 누른 때 · 마지막 접근 시간 · 놓은 뒤 되울림을 기다리는 판
+  let pressAt: number | null = null
+  let accessMs: number | null = null
+  let pending: PendingTurn | null = null
+  const timers = new Set<ReturnType<typeof setTimeout>>()
+  const settle = (t: PendingTurn, endAt: number): void => {
+    clearTimeout(t.expire)
+    const h = setTimeout(() => {
+      timers.delete(h)
+      if (!framing('tx') || !framing('rx')) { dash.addTurn({ accessMs: t.accessMs, clip: null, why: 'no-frames' }); return }
+      const clip = measureClip(audioFrames('tx', t.pressAt, t.releaseAt + 500), audioFrames('rx', t.liftAt, endAt + SETTLE_MS))
+      dash.addTurn(clip ? { accessMs: t.accessMs, clip } : { accessMs: t.accessMs, clip: null, why: 'unmatched' })
+    }, SETTLE_MS)
+    timers.add(h)
+  }
   let botHere = ticket.bot === undefined || room.participants.some((p) => p.userId === ticket.bot)
   let ended = false
   const offs: (() => void)[] = []
@@ -140,6 +172,8 @@ function echo(j: Joined): () => void {
     if (!ready || view === 'echoing' || holding) return
     holding = true
     watch++
+    pressAt = abs()
+    accessMs = null
     fail(null)
     tail.start()
     ptt.press({ source: 'user' }).catch((e: unknown) => { if (e instanceof OxLensError) fail(`말하기를 시작하지 못했습니다 — ${e.name}`) })
@@ -150,9 +184,16 @@ function echo(j: Joined): () => void {
     // 허가 전이면(아직 말을 못 했다) 곧바로 놓는다
     if (ptt.state.phase !== 'has_permission') { void ptt.release().catch(() => undefined); return }
     const liftedAt = performance.now()
+    const liftAbs = abs()
     void tail.finish().then((r) => {
       noteTail(r)
       if (r.reason === 'canceled') return
+      if (pressAt !== null) {
+        if (pending) clearTimeout(pending.expire)
+        const expire = setTimeout(() => { if (pending?.expire === expire) pending = null }, TURN_GIVE_UP_MS)
+        pending = { pressAt, liftAt: liftAbs, releaseAt: abs(), accessMs, echoing: false, expire }
+        pressAt = null
+      }
       // 「목소리가 돌아오기까지」는 손을 뗀 때부터 잰다 — 사람이 느끼는 시점(이어 보낸 시간이 들어간다)
       void watchReturn(liftedAt)
       void ptt.release().catch(() => undefined)
@@ -173,7 +214,13 @@ function echo(j: Joined): () => void {
   on(document, 'pointerdown', () => { void client.media.startAudio().catch(() => undefined) })
 
   offs.push(ptt.on('state', (_s: PttState) => draw()))
-  offs.push(ptt.on('speaker', (e) => { speaker = e.userId; draw() }))
+  offs.push(ptt.on('speaker', (e) => {
+    speaker = e.userId
+    const p = pending
+    if (p && e.userId !== null && e.userId !== userId) p.echoing = true
+    else if (p?.echoing) { pending = null; settle(p, abs()) }
+    draw()
+  }))
   offs.push(ptt.on('denied', () => fail('지금은 말할 수 없습니다. 잠시 뒤 다시 눌러 주세요.')))
   // 봇은 머묾 상한(bots/echo `--max-stay`)이 차면 먼저 나간다 — 혼자 남은 것을 알린다
   offs.push(room.on('participants', (list) => {
@@ -188,7 +235,7 @@ function echo(j: Joined): () => void {
     draw()
   }))
   offs.push(client.on('audioPlayback', (ok) => { sound.hidden = ok }))
-  offs.push(dash.onGrant((g) => { grantV.textContent = `${g.ms.toFixed(0)} ms${g.queued ? ' (차례 기다림 포함)' : ''}` }))
+  offs.push(dash.onGrant((g) => { accessMs = g.queued ? null : g.ms; grantV.textContent = `${g.ms.toFixed(0)} ms${g.queued ? ' (차례 기다림 포함)' : ''}` }))
 
   ptt.enable(j.capture ? { capture: j.capture } : undefined)
     .then(() => { ready = true; draw() })
@@ -203,9 +250,11 @@ function echo(j: Joined): () => void {
 
   return () => {
     watch++
+    if (pending) clearTimeout(pending.expire)
+    timers.forEach((h) => clearTimeout(h))
     tail.close()
     offs.forEach((off) => off())
   }
 }
 
-mountDemo('echo', { onJoined: echo })
+mountDemo('echo', { onJoined: echo, dash: 'echo', frames: true })

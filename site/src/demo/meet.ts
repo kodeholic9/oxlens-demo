@@ -152,4 +152,4 @@ function meet(j: Joined): () => void {
   }
 }
 
-mountDemo('meet', { onJoined: meet, ptt: false })
+mountDemo('meet', { onJoined: meet, dash: 'meet' })

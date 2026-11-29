@@ -37,7 +37,20 @@ export interface Sample {
   readonly nackOut: number
   readonly pliIn: number
   readonly pliOut: number
+  /** 받는 영상 중 가장 큰 것(이 표본 사이에 디코드가 오간 것만) */
+  readonly recvW: number | null
+  readonly recvH: number | null
+  /** 받는 영상 멈춤 횟수 누계(W3C webrtc-stats freezeCount) */
+  readonly freezes: number
+  /** 받는 쪽 손실 누계 — 종류마다 packetsLost · packetsReceived 합(연결이 산 동안의 누계) */
+  readonly audioLost: number
+  readonly audioRecv: number
+  readonly videoLost: number
+  readonly videoRecv: number
 }
+
+/** simulcast rid 를 낮은 층부터 */
+const RID_ORDER: Record<string, number> = { l: 0, q: 0, m: 1, h: 2, f: 2 }
 
 const num = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) ? v : null)
 const isObj = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null
@@ -106,7 +119,17 @@ export function derive(t: number, cur: ServerRaw, prev: ServerRaw | null, prevT:
   let concealed = 0
   let samples = 0
   let fpsIn: number | null = null
+  let recvW: number | null = null
+  let recvH: number | null = null
+  let freezes = 0
+  let audioLost = 0
+  let audioRecv = 0
+  let videoLost = 0
+  let videoRecv = 0
   for (const r of cur.sub) {
+    const lost = Math.max(0, num(r['packetsLost']) ?? 0)
+    const got = num(r['packetsReceived']) ?? 0
+    if (r['kind'] === 'audio') { audioLost += lost; audioRecv += got } else if (r['kind'] === 'video') { videoLost += lost; videoRecv += got; freezes += num(r['freezeCount']) ?? 0 }
     const p = ps.get(key(r))
     const d = delta(r, p, 'bytesReceived')
     if (d !== null) recvBytes = (recvBytes ?? 0) + d
@@ -123,6 +146,9 @@ export function derive(t: number, cur: ServerRaw, prev: ServerRaw | null, prevT:
     } else if (r['kind'] === 'video' && dt) {
       const f = delta(r, p, 'framesDecoded')
       if (f !== null) fpsIn = Math.max(fpsIn ?? 0, f / dt)
+      const w = num(r['frameWidth'])
+      const h = num(r['frameHeight'])
+      if ((f ?? 0) > 0 && w !== null && h !== null && h > (recvH ?? 0)) { recvW = w; recvH = h }
     }
   }
 
@@ -146,12 +172,13 @@ export function derive(t: number, cur: ServerRaw, prev: ServerRaw | null, prevT:
     concealPct: samples > 0 ? (concealed / samples) * 100 : null,
     fpsOut,
     fpsIn,
-    layers: layers.length ? [...new Set(layers)].join('·') : null,
+    layers: layers.length ? [...new Set(layers)].sort((a, b) => (RID_ORDER[a] ?? 9) - (RID_ORDER[b] ?? 9) || a.localeCompare(b)).join('·') : null,
     pubCount: cur.pub.length,
     subCount: cur.sub.length,
     nackIn: sum(cur.pub, 'nackCount'),
     nackOut: sum(cur.sub, 'nackCount'),
     pliIn: sum(cur.pub, 'pliCount'),
     pliOut: sum(cur.sub, 'pliCount'),
+    recvW, recvH, freezes, audioLost, audioRecv, videoLost, videoRecv,
   }
 }

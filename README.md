@@ -6,7 +6,7 @@ OxLens 홈페이지 겸 데모 사이트. 홈 · 데모(음성 에코 · 음성�
 
 | 폴더 | 내용 |
 |---|---|
-| `site/` | 정적 페이지(TypeScript · 프레임워크 없음). `index.html` 홈 · `demo/` 데모 목록과 데모마다 한 페이지 · `play/` 게임 카드 목록. `src/catalog.ts` 가 데모 · 게임 목록의 단일 출처, `src/dash/` 가 모든 데모 공통의 접는 성능 계기판 |
+| `site/` | 정적 페이지(TypeScript · 프레임워크 없음). `index.html` 홈 · `demo/` 데모 목록과 데모마다 한 페이지 · `play/` 게임 카드 목록. `src/catalog.ts` 가 데모 · 게임 목록의 단일 출처, `src/dash/` 가 모든 데모 공통의 성능 계기판(상태 띠 · 상세 · 공식 기준 판정) |
 | `server/` | 앱 서버 `server.mjs`(Node 18 이상 · 의존성 없음). 정적 파일 · `POST /token`(토큰 발급 · 방 만들기 · 에코 봇 붙이기 · 채팅 공간 마련) · `POST /bot`(음성무전 방에 에코 봇 부르기) · `--https`(폰용 · hub 접속점 중계). API 비밀은 여기에만 둔다 |
 | `bots/echo/` | 음성 에코 봇(Rust · oxpeer). 한 프로세스가 여러 에코 방을 맡고 앱 서버가 loopback 제어 HTTP 로 부른다. oxpeer 가 AGPL-3.0-only 라 이 봇도 같다 |
 
@@ -87,7 +87,7 @@ npm run local:down
 - 마이크 · 카메라는 https 에서만 열린다 — 폰은 `local:https` 로만 된다.
 - 음성무전 · 화상회의는 방에 들어간 뒤 「초대하기」를 펴면 링크와 QR 이 있다. 다른 폰으로 QR 을 비추거나 링크를 보내면 같은 방에 든다.
 
-## 에코 말끝 처리
+## 말끝 처리(에코 · 음성무전)
 
 부장님 Android Chrome 판(20261129 · 31회 · `.local/log/diag.boss-1.jsonl` · `echo-ogg/boss-1/`) 실측으로 두 곳을 고쳤다.
 
@@ -95,6 +95,8 @@ npm run local:down
 |---|---|---|
 | 마지막 음절 잘림 | 봇이 받은 말 31 중 25 가 말 도중에 끝남(마지막 20ms 가 최대의 −20dB 안) · 폰은 놓기 8~72ms 앞까지 보냄 · 보낸 = 봇 받음 = 받은 → 망 손실 아님. SDK 가 놓는 순간 마이크를 끊는다(`replaceTrack(null)` · 의도된 계약) | 에코 페이지가 손을 뗀 뒤 말끝까지 더 보내고 놓는다(`site/src/demo/tail.ts` — 마이크 크기가 이 발언 최대의 −35dB 아래로 120ms 머물면 60ms 더 보내고 놓음 · 상한 800ms · 다시 누르면 이어 말함) |
 | 끝의 코맹맹이 · 쇠소리 | 되울림이 끝난 뒤 1초 안에 듣는 쪽이 소리 있는 메움을 160~530ms(가운데 430ms) 냄 — 스트림이 말 도중 끊기면 NetEQ 가 마지막 소리를 늘여 메운다 | 봇이 되울림 끝에 Opus 무음 프레임(0xF8 0xFF 0xFE) 다섯을 붙인다 — 맥 측정 가운데 436 → 32ms. 선례: Discord 음성 봇 규약(멈추기 전 무음 다섯 프레임 — Opus 보간 방지) |
+
+음성무전 페이지도 같은 말끝 이어 보내기(`tail.ts`)를 쓴다(20261129 · half duplex 만 · full duplex 는 놓을 발언권이 없다 · duplex 를 바꾸거나 발언권을 빼앗기면 이어 보내기를 멈춘다). 가짜 마이크 확인: 듣는 브라우저가 보낸 음성 프레임을 다 받음(seq 끊김 0) · 조용해진 뒤 놓은 판은 듣는 쪽 끝 메움 0 %. 상한(800ms)까지 계속 말하다 잘린 판은 듣는 쪽 끝 메움이 남는다(무전에는 무음 프레임을 붙일 봇이 없다).
 
 ## 에코 품질 확인(`npm run check:echo`)
 
@@ -203,14 +205,22 @@ cd bots/echo && cargo run --release
 
 ## 성능 계기판
 
-모든 데모 페이지 아래(넓은 화면은 오른쪽)에 접는 계기판이 있다. 값은 SDK 가 이미 주는 것만 쓴다.
+모양 — 조작을 가리지 않는다.
 
-| 값 | 출처 |
-|---|---|
-| 서버별 RTT · 손실 · 송수신 kbps · 추정 대역 · 지터 · 지터 버퍼 · 메움 · fps · 시뮬캐스트 층 · NACK · PLI | `client.diagnostics.on('stats')` 의 서버별 `{ pub, sub, network }` — 앞 표본과의 차는 계기판이 낸다 |
-| 연결 품질 등급 | `client.session.quality` · `session` 사건 |
-| PTT grant latency | `room.ptt` 의 `state` 바뀜 시각 — PTT 를 쓰는 데모(에코 · 음성무전)에만 보인다 |
+- 상태 띠: 데모 칸 맨 위에 붙어 있는 한 줄(sticky · 흐름 안에 자리를 차지해 PTT 버튼 · 영상 · 입력칸을 덮지 않는다). 그 데모의 핵심 판정 셋만 — 에코 `Access · Clipping · Loss` · 음성무전 `Access · Late entry · Loss` · 화상회의 `Voice loss · Video loss · Video`.
+- 상세: 띠를 누르면 펴진다. 좁은 화면은 페이지 아래로 흘러가는 절, 넓은 화면(960px~)은 오른쪽 칸(본문이 비켜선다). 펼침 여부는 브라우저 저장소에 기억하고, 못 쓰면 접힌 채로 동작한다.
 
-Jitter · Jitter buffer · Concealment 는 그 1초에 패킷을 받은 줄만 센다 — 반이중은 아무도 말하지 않는 동안 받는 것이 없고, 그 사이 재생기가 채운 침묵을 세면 Concealment 가 100 % 로 보인다.
+판정 — 공개 표준 원문에서 대조한 기준만 쓴다(`src/dash/standards.ts` · context `202611/20261129a` §10). 지표마다 측정값 · 기준 · 출처 · 판정(기준 충족 / 기준 미달 / 표본 부족 / 측정 전 / 측정 불가).
 
-stats 주기는 `createClient({ statsIntervalMs: 1000 })` 로 1초. 최근 60초 그래프는 계기판이 받은 값을 쌓아 그린다. 접힘 여부는 브라우저 저장소에 기억하고, 저장소를 못 쓰면 접힌 채로 동작한다.
+| 지표 | 기준 · 출처 | 재는 법 |
+|---|---|---|
+| PTT access time | p95 < 300 ms · 3GPP TS 22.179 KPI 1 | `room.ptt` 의 `state` 가 움직인 때(마이크 준비 또는 요청)부터 `has_permission` 까지. 차례를 기다린 것은 빼고 p95. 20회 앞은 「표본 부족」 |
+| Late call entry time(음성무전) | p95 < 150 ms · 3GPP TS 22.179 KPI 4a | 남이 말하는 중에 들어왔을 때만 — 방 입장 요청부터 그 말의 첫 패킷 도착까지 |
+| Initial / trailing voice loss(에코) | 0 ms · 3GPP TS 22.179 R-6.15.3.2-016 · -017 | 말할 때마다 보낸 음성 프레임과 돌아온 되울림 프레임을 내용(페이로드 지문)으로 맞대어 앞 · 끝에서 빠진 길이(RTP 시각). 에코 페이지는 그래서 진단 판이 아니어도 프레임 통과 변환을 건다(`src/diag/probe.ts` `installTap`) — 못 걸면(기기 미지원 · 다른 계측이 먼저) 「측정 불가」. 인코더 앞(마이크 · 음성 처리)에서 잘린 말은 이 값에 들지 않는다 |
+| Packet loss (voice) · (video) | < 3 % · < 1 % · ITU-T G.1010 Table I.1 | 받는 쪽 inbound-rtp `packetsLost` · 보내는 쪽 `LocalTrack.getStats()` 의 remote-inbound-rtp — 들어온 뒤 누계, 둘 중 나쁜 쪽 |
+
+기준이 없는 지표는 값만 두고 「표준 기준 없음」 — RTT · Jitter · Jitter buffer · Concealment · Bitrate · FPS · 받는 해상도 · Simulcast layers · Freezes. 입에서 귀까지(KPI 3)는 브라우저가 캡처 · 재생 시각을 주지 않아 재지 않는다.
+
+그래프는 데모마다 하나 — 에코 = 말할 때마다 한 줄(길이 · 앞 · 끝 손실 · 접근 시간) · 음성무전 = 누를 때마다 접근 시간 막대(300 ms 선) · 화상회의 = 받는 영상 높이 · FPS 최근 60초(해상도가 바뀐 때 표시).
+
+값은 SDK 가 이미 주는 것만 쓴다 — `client.diagnostics.on('stats')` 의 서버별 `{ pub, sub, network }`(stats 주기 `createClient({ statsIntervalMs: 1000 })` 1초) · `client.session.quality` · `room.ptt` 사건 · `LocalTrack` · `RemoteTrack.getStats()`. Jitter · Jitter buffer · Concealment 는 그 1초에 패킷을 받은 줄만 센다(반이중 침묵을 메움으로 세지 않게).
