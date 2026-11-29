@@ -1,1 +1,62 @@
-# oxlens-homepage
+# oxlens-demo
+
+OxLens 홈페이지 겸 데모 사이트. 홈 · 데모(음성 에코 · 음성무전 · 화상회의 · 쿵쿵따) · 놀이(게임 링크)를 한 사이트로 둔다.
+
+## 저장소 지도
+
+| 폴더 | 내용 |
+|---|---|
+| `site/` | 정적 페이지(TypeScript · 프레임워크 없음). `index.html` 홈 · `demo/` 데모 목록과 데모마다 한 페이지 · `play/` 게임 카드 목록. `src/catalog.ts` 가 데모 · 게임 목록의 단일 출처, `src/dash/` 가 모든 데모 공통의 접는 성능 계기판 |
+| `server/` | 앱 서버 `server.mjs`(Node 18 이상 · 의존성 없음). 정적 파일 · `POST /token`(토큰 발급 · 방 만들기) · `--https`(폰용 · hub 접속점 중계). API 비밀은 여기에만 둔다 |
+| `bots/` | oxpeer 로 짓는 상주 봇(Rust). 에코 봇부터 이곳에 짓는다(폴더는 첫 봇과 함께 생긴다) |
+
+## SDK 들여오기
+
+웹 SDK 는 공개 배포본(`oxlens-sdk-web/dist`)만 쓴다. 들여오는 길은 **경로 의존** 하나다.
+
+```json
+"dependencies": { "@oxlens/sdk": "file:../oxlens-sdk-web" }
+```
+
+- `npm install` 이 `node_modules/@oxlens/sdk` 를 형제 저장소 `../oxlens-sdk-web` 로 잇는다. SDK 의 `package.json` 이 `main` · `types` 를 `dist/` 로 가리키므로 페이지는 `import { createClient } from '@oxlens/sdk'` 로 공개 표면만 본다. SDK 내부 경로(`src/` · `dist/domain/…`)는 쓰지 않는다.
+- SDK 는 npm 에 올라가 있지 않고(`private`) `dist/` 는 SDK 저장소에서 git 에 들지 않는다. 그래서 먼저 SDK 를 짓는다 — `cd ../oxlens-sdk-web && npm run build`.
+- 짓기(`vite build`)가 SDK 를 페이지 묶음에 넣는다. 배치하는 곳(Pi 등)에는 `build/` 와 `server/` 만 있으면 되고 SDK 저장소는 없어도 된다.
+
+## 띄우기
+
+준비: Node 20.19 이상(Vite 8) · 형제 저장소 `oxlens-sdk-web` 을 짓고 · hub · sfud 가 떠 있을 것(맥은 `oxlens-sfu` 에서 `./target/debug/oxhubd --system system.toml --policy policy.toml`).
+
+```bash
+npm install
+npm start
+```
+
+`npm start` = `vite build`(→ `build/`) + 앱 서버. 기본 주소 `http://localhost:5590`.
+
+| 환경 변수 | 기본값 | 뜻 |
+|---|---|---|
+| `OXLENS_BASE` | `http://127.0.0.1:1974/media` | hub 접속점 |
+| `OXLENS_API_KEY` · `OXLENS_API_SECRET` | `ox_k_demo` · `ox_s_demo` | 토큰 발급 계정(hub `system.toml` 의 시연 계정) |
+| `PORT` | `5590` | 앱 서버 포트 |
+| `OXLENS_DEMO_STATIC` | `build/` | 내보낼 정적 파일 폴더 |
+| `OXLENS_TLS_CERT` · `OXLENS_TLS_KEY` | 없음(mkcert 로 만든다) | `--https` 인증서 |
+
+- 폰에서: `npm run build && npm run serve:https` — LAN IP 인증서로 https 를 열고 hub 접속점을 `/media` 아래로 중계한다.
+- 페이지만 고칠 때: 앱 서버를 띄워 둔 채 `npm run dev`(Vite 개발 서버 · `/token` 은 `OXLENS_DEMO_APP`(기본 `http://127.0.0.1:5590`)으로 넘긴다).
+- 타입 검사: `npm run typecheck`.
+
+## 방과 토큰
+
+`POST /token { demo, userId, code? }` → `{ token, base, roomId, code }`. 방 id 는 앱 서버가 `<데모>-<코드>` 로 짓는다. 에코는 방문자마다 방 하나라 코드를 주지 않으면 앱 서버가 무작위 코드를 짓고, 나머지 데모는 방 코드를 받는다. 데모 이름 · 이름 · 코드 글자는 앱 서버가 거른다.
+
+## 성능 계기판
+
+모든 데모 페이지 아래(넓은 화면은 오른쪽)에 접는 계기판이 있다. 값은 SDK 가 이미 주는 것만 쓴다.
+
+| 값 | 출처 |
+|---|---|
+| 서버별 RTT · 손실 · 송수신 kbps · 추정 대역 · 지터 · 지터 버퍼 · 메움 · fps · 시뮬캐스트 층 · NACK · PLI | `client.diagnostics.on('stats')` 의 서버별 `{ pub, sub, network }` — 앞 표본과의 차는 계기판이 낸다 |
+| 연결 품질 등급 | `client.session.quality` · `session` 사건 |
+| 누름 → 허가 ms | `room.ptt` 의 `state` 바뀜 시각 |
+
+stats 주기는 `createClient({ statsIntervalMs: 1000 })` 로 1초. 최근 60초 그래프는 계기판이 받은 값을 쌓아 그린다. 접힘 여부는 브라우저 저장소에 기억하고, 저장소를 못 쓰면 접힌 채로 동작한다.

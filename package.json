@@ -1,0 +1,24 @@
+{
+  "name": "oxlens-demo",
+  "private": true,
+  "type": "module",
+  "description": "OxLens 홈페이지 겸 데모 사이트 — 정적 페이지(site) · 앱 서버(server)",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "typecheck": "tsc -p tsconfig.json",
+    "serve": "node server/server.mjs",
+    "serve:https": "node server/server.mjs --https",
+    "start": "npm run build && npm run serve"
+  },
+  "dependencies": {
+    "@oxlens/sdk": "file:../oxlens-sdk-web"
+  },
+  "devDependencies": {
+    "typescript": "5.9.3",
+    "vite": "8.3.8"
+  },
+  "engines": {
+    "node": ">=20.19"
+  }
+}
