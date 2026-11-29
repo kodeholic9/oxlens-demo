@@ -1,0 +1,79 @@
+// author: kodeholic (powered by Claude)
+// 영상 진단 표 — 로컬 진단 판의 .local/log/diag.jsonl 에서 kind:'video'(site/src/diag/video.ts · 5초마다 한 줄)를 방(= 영상 코덱)마다 모아 표로 낸다.
+//   npm run diag:video                          지난 30분
+//   npm run diag:video -- --since 10 [--room meet-ab-vp8] [--file <diag.jsonl>]
+// 값은 그 단말 · 그 층 · 그 상대의 5초 줄들의 중앙값이다(freeze 는 늘어난 수 · 시간).
+// ★평균 QP 는 코덱마다 척도가 다르다 — H264 0~51 · VP8 0~127. 두 코덱의 QP 를 서로 견주지 말고 같은 방(같은 코덱) 안에서만 읽는다.
+import { readFileSync } from 'node:fs'
+import { dirname, join, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
+const arg = (n, d) => { const i = process.argv.indexOf(n); return i >= 0 ? process.argv[i + 1] : d }
+const FILE = arg('--file', join(ROOT, '.local', 'log', 'diag.jsonl'))
+const SINCE_MIN = Number(arg('--since', 30))
+const ROOM = arg('--room', null)
+const from = Date.now() - SINCE_MIN * 60_000
+
+const med = (xs) => { const v = xs.filter((x) => typeof x === 'number' && Number.isFinite(x)).sort((a, b) => a - b); return v.length ? v[Math.floor(v.length / 2)] : null }
+const f = (v, d = 0) => (v === null || v === undefined ? '—' : typeof v === 'number' ? v.toFixed(d) : String(v))
+/** 인코더 · 디코더 이름 줄이기 — SimulcastEncoderAdapter(층마다 같은 이름 셋) · NdkVideoEncodeAccelerator(…) 껍데기를 벗긴다 */
+const short = (name) => {
+  if (typeof name !== 'string') return name
+  const inner = [...name.matchAll(/NdkVideoEncodeAccelerator\(([^)]+)\)|(OpenH264|libvpx|VideoToolbox[A-Za-z]*|MediaCodecVideoDecoder|FFmpeg)/g)].map((m) => m[1] ?? m[2])
+  const uniq = [...new Set(inner)]
+  return uniq.length ? `${uniq.join(' · ')}${/fallback/.test(name) ? ' (fallback)' : ''}` : name
+}
+const dev = (ua) => (/Android/.test(ua ?? '') ? `Android${/Android (\d+)/.exec(ua)?.[1] ? ` ${/Android (\d+)/.exec(ua)[1]}` : ''}` : /Mac/.test(ua ?? '') ? 'Mac' : /iPhone|iPad/.test(ua ?? '') ? 'iOS' : '?')
+
+const recs = readFileSync(FILE, 'utf8').split('\n').filter(Boolean).flatMap((l) => { try { return [JSON.parse(l)] } catch { return [] } })
+  .filter((r) => r.kind === 'video' && r.at >= from && (!ROOM || r.room === ROOM))
+if (!recs.length) { console.log(`kind:'video' 기록이 없다 — ${FILE} · 지난 ${SINCE_MIN}분${ROOM ? ` · ${ROOM}` : ''}`); process.exit(0) }
+
+const rooms = new Map()
+for (const r of recs) { if (!rooms.has(r.room)) rooms.set(r.room, []); rooms.get(r.room).push(r) }
+
+const table = (head, rows) => {
+  console.log(`| ${head.join(' | ')} |`)
+  console.log(`|${head.map(() => '---').join('|')}|`)
+  for (const row of rows) console.log(`| ${row.join(' | ')} |`)
+}
+
+for (const [room, list] of rooms) {
+  const codec = list.find((r) => r.roomCodec)?.roomCodec ?? '?'
+  const t0 = new Date(Math.min(...list.map((r) => r.at))), t1 = new Date(Math.max(...list.map((r) => r.at)))
+  console.log(`\n## ${room} · 영상 코덱 ${codec} · ${t0.toTimeString().slice(0, 8)}~${t1.toTimeString().slice(0, 8)} · 줄 ${list.length}`)
+  const qpScale = codec === 'VP8' ? '0~127' : '0~51'
+
+  // 보내는 쪽 — 단말 × 층
+  const tx = new Map()
+  for (const r of list) for (const x of r.tx ?? []) {
+    const k = `${r.user}|${x.rid ?? '-'}`
+    if (!tx.has(k)) tx.set(k, { user: r.user, dev: dev(r.ua), rid: x.rid ?? '-', rows: [] })
+    tx.get(k).rows.push(x)
+  }
+  console.log(`\n보내는 쪽(평균 QP 척도 ${qpScale})`)
+  table(['단말', '층', '인코더', '해상도', 'kbps / target', 'fps', '평균 QP', '인코딩 ms', '제한(마지막)', 'cpu 제한 몫 %'],
+    [...tx.values()].sort((a, b) => (a.user + a.rid).localeCompare(b.user + b.rid)).map((g) => {
+      const last = g.rows.at(-1)
+      return [`${g.user} ${g.dev}`, g.rid, f(short(last.encoder)), f(last.size), `${f(med(g.rows.map((x) => x.kbps)))} / ${f(med(g.rows.map((x) => x.targetKbps)))}`,
+        f(med(g.rows.map((x) => x.fps))), f(med(g.rows.map((x) => x.avgQp)), 1), f(med(g.rows.map((x) => x.encodeMs)), 1), f(last.limit), f(med(g.rows.map((x) => x.limitPct?.cpu ?? 0)))]
+    }))
+
+  // 받는 쪽 — 받는 단말 × 보낸 사람
+  const rx = new Map()
+  for (const r of list) for (const x of r.rx ?? []) {
+    const k = `${r.user}|${x.from}`
+    if (!rx.has(k)) rx.set(k, { user: r.user, dev: dev(r.ua), from: x.from, rows: [] })
+    rx.get(k).rows.push(x)
+  }
+  console.log('\n받는 쪽')
+  table(['받는 단말', '← 보낸 단말', '디코더', '받은 해상도', 'kbps', 'fps', '평균 QP', 'freeze 늘어난 수 · ms', '손실 늘어난 수', '그린 크기 · 배율 · 보이는 몫'],
+    [...rx.values()].sort((a, b) => (a.user + a.from).localeCompare(b.user + b.from)).map((g) => {
+      const first = g.rows[0], last = g.rows.at(-1)
+      const d = (k) => (typeof last[k] === 'number' && typeof first[k] === 'number' ? last[k] - first[k] : null)
+      const rd = last.render
+      return [`${g.user} ${g.dev}`, g.from, f(short(last.decoder)), f(last.size), f(med(g.rows.map((x) => x.kbps))), f(med(g.rows.map((x) => x.fps))),
+        f(med(g.rows.map((x) => x.avgQp)), 1), `${f(d('freezes'))} · ${f(d('freezeMs'))}`, f(d('lost')), rd ? `${rd.box} · ${f(rd.scale, 2)} · ${f(rd.visible, 2)}` : '—']
+    }))
+}

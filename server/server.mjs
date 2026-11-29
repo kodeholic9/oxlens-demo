@@ -77,10 +77,19 @@ async function tokenFor(userId, participantType) {
   return (await r.json()).token
 }
 
-async function createRoom(roomId, token, ttl) {
+// 진단 판 코덱 A/B(화상회의만) — 방 코드 끝이 `-vp8` · `-h264` 이면 그 영상 코덱으로 방을 만든다(연:ROOM.http.CREATE_ROOM `media_codecs` · 방 속성 — 방이 사는 동안 그대로).
+// 코덱이 방 이름에 붙어 있어 H264 방과 VP8 방이 따로 선다. 진단 판이 아니면 이름만 다를 뿐 기본 코덱(H264) 방이다. 서버 지원 밖이면 서버가 1005 로 거절한다.
+const CODEC_SUFFIX = { vp8: 'VP8', h264: 'H264' }
+function mediaCodecsFor(demo, code) {
+  if (!DIAG_FILE || demo !== 'meet') return null
+  const m = /-(vp8|h264)$/.exec(code)
+  return m ? { video: CODEC_SUFFIX[m[1]] } : null
+}
+
+async function createRoom(roomId, token, ttl, mediaCodecs = null) {
   const r = await fetch(`${BASE}/rooms`, {
     method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
-    body: JSON.stringify({ room_id: roomId, name: roomId, ...(ttl ?? {}) }),
+    body: JSON.stringify({ room_id: roomId, name: roomId, ...(ttl ?? {}), ...(mediaCodecs ? { media_codecs: mediaCodecs } : {}) }),
   })
   if (!r.ok && r.status !== 409) throw new Error(`rooms ${r.status}`)
 }
@@ -190,7 +199,7 @@ async function issue(req, res) {
       return json(res, 200, { token, base: baseFor(req), roomId: `${demo}-${body.code}`, code: body.code, ...(await peerFor(body.code)), ...(DIAG_FILE ? { diag: true } : {}) })
     }
     const token = await tokenFor(userId)
-    await createRoom(roomId, token, ROOM_TTL[demo])
+    await createRoom(roomId, token, ROOM_TTL[demo], mediaCodecsFor(demo, code))
     const bot = demo === 'echo' ? await summonEchoBot(roomId, `${BOT_PREFIX}${code}`) : undefined
     const chat = CHAT && CHAT_DEMOS.has(demo) ? await seedChat(roomId, userId) : false
     return json(res, 200, { token, base: baseFor(req), roomId, code, ...(bot ? { bot } : {}), ...(await peerFor(code)), ...(chat ? { chat } : {}), ...(DIAG_FILE ? { diag: true } : {}) })

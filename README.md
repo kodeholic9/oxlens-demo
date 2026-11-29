@@ -131,6 +131,14 @@ npm run check:echo
 
 화면 밖 칸을 따로 다루는 까닭: SDK `adaptiveStream` 은 안 보이는 칸을 `paused` 로 요청하고, 서버는 paused 트랙의 줄을 내리며, SDK 는 줄을 잃은 핸들을 끝낸다(관찰도 끝난다). 그대로 두면 다시 받자고 할 쪽이 없어 칸이 굳는다. 같은 까닭으로 `tiles.ts` 는 video 요소를 숨기지 않는다(숨기면 SDK 가 「안 보임」으로 보고 쉬게 한다) — 꺼짐 · 불러오는 중은 불투명한 얼굴 칸이 덮는다. 그리고 `trackUnreachable` 로 온 영상의 칸을 남겨 두고, 칸이 보이면 그 트랙의 마지막 핸들로 `setLayer({ paused: false })` 를 요청한다(보이는 동안 3초마다 · 네 번 안에 안 오면 「영상 없음」).
 
+## 영상 진단 · 코덱 A/B(로컬 판만)
+
+로컬 판(`npm run local` · `local:https` — 진단 켜짐)의 화상회의는 5초마다 영상 기록(`kind:'video'`)을 `.local/log/diag.jsonl` 에 남긴다(`site/src/diag/video.ts`): 보내는 층마다 인코더 이름 · kbps 대 target · fps · 평균 QP · 프레임당 인코딩 ms · qualityLimitationReason 과 그 5초 중 cpu · bandwidth 제한 몫, 받는 쪽은 디코더 이름 · 받은 해상도 · freeze · 손실 · 그린 크기(원본 1px 당 장치 px · 보이는 몫).
+
+- **코덱 고르기** — 방 코드 끝을 `-vp8` 또는 `-h264` 로 하면 앱 서버가 그 영상 코덱으로 방을 만든다(방 만들기 `media_codecs` · 방 속성이라 방이 사는 동안 그대로). 화면 위에 `Video codec VP8 · room … (local diagnostics)` 가 보인다. 진단 판이 아니면 이름만 다르고 기본(H264) 방이다.
+- **표로 보기** — `npm run diag:video`(지난 30분) · `npm run diag:video -- --since 10 --room meet-<코드>`. 방(= 코덱)마다 보내는 쪽 · 받는 쪽 표를 낸다(값은 5초 줄들의 중앙값).
+- ★평균 QP 는 코덱마다 척도가 다르다 — H264 0~51 · VP8 0~127. 두 코덱의 QP 를 서로 견주지 말고 같은 방 안에서만 읽는다.
+
 ## 실기 오디오 진단(로컬 판만)
 
 `npm run local` · `local:https` 로 띄우면 앱 서버가 `OXLENS_DEMO_DIAG_FILE=.local/log/diag.jsonl` 로 떠서 토큰 응답에 `diag: true` 를 싣는다. 그때만 데모 페이지(에코 · 음성무전 · 화상회의)가 받는 오디오를 재서 `POST /diag` 로 보내고, 앱 서버가 `.local/log/diag.jsonl` 에 한 줄씩 적는다. 화면은 바뀌지 않는다. 배치 판(환경 변수 없음)에서는 `/diag` 가 404 이고 페이지도 재지 않는다.

@@ -14,7 +14,8 @@
     "local:https": "node scripts/local.mjs up --https",
     "local:down": "node scripts/local.mjs down",
     "check:echo": "node scripts/check-echo.mjs",
-    "check:tiles": "node scripts/check-tiles.mjs"
+    "check:tiles": "node scripts/check-tiles.mjs",
+    "diag:video": "node scripts/diag-video.mjs"
   },
   "dependencies": {
     "@oxlens/sdk": "file:../oxlens-sdk-web",

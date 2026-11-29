@@ -34,6 +34,20 @@ function d(cur: Row, prev: Row | undefined, k: string): number | null {
   return a === null || b === null || a < b ? null : a - b
 }
 
+/** 그 창에서 qualityLimitationDurations 가 늘어난 몫(%) — 사유마다 */
+function limitShare(cur: Row, prev: Row | undefined): Record<string, number> | null {
+  const a = cur['qualityLimitationDurations'] as Record<string, number> | undefined
+  const b = prev?.['qualityLimitationDurations'] as Record<string, number> | undefined
+  if (!a || !b) return null
+  const dv: Record<string, number> = {}
+  let total = 0
+  for (const k of Object.keys(a)) { const v = Math.max(0, (a[k] ?? 0) - (b[k] ?? 0)); dv[k] = v; total += v }
+  if (total <= 0) return null
+  const out: Record<string, number> = {}
+  for (const [k, v] of Object.entries(dv)) if (k !== 'none' && v > 0) out[k] = Math.round((v / total) * 100)
+  return out
+}
+
 /** 원본 1 픽셀이 화면 몇 장치 픽셀로 그려지나 · 원본 중 보이는 몫 */
 export function rendered(v: HTMLVideoElement): Record<string, unknown> | null {
   const vw = v.videoWidth, vh = v.videoHeight
@@ -87,6 +101,9 @@ export function startVideoDiag(o: { client: OxLensClient; room: Room; userId: st
             avgQp: frames ? r1((d(s, p, 'qpSum') ?? NaN) / frames) : null,
             encodeMs: frames ? r1(((d(s, p, 'totalEncodeTime') ?? NaN) / frames) * 1000) : null,
             limit: s['qualityLimitationReason'] ?? null,
+            // 그 5초 중 제한에 걸린 몫(%) — cpu 면 기기가 인코딩을 못 따라간 것, bandwidth 면 대역 추정이 막은 것
+            limitPct: limitShare(s, p),
+            ssrc: s['ssrc'] ?? null,
           })
         }
       }
@@ -113,7 +130,7 @@ export function startVideoDiag(o: { client: OxLensClient; room: Room; userId: st
           })
         }
       }
-      if (tx.length || rx.length) postRaw({ kind: 'video', demo, room: room.id, user: userId, at: Date.now(), viewport: `${innerWidth}x${innerHeight}`, tx, rx })
+      if (tx.length || rx.length) postRaw({ kind: 'video', demo, room: room.id, roomCodec: room.mediaCodecs.video ?? null, user: userId, ua: navigator.userAgent, at: Date.now(), viewport: `${innerWidth}x${innerHeight}`, tx, rx })
     })()
   }, EVERY_MS)
   return () => clearInterval(timer)

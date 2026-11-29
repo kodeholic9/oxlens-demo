@@ -132,7 +132,12 @@ function meet(j: Joined): () => void {
   offs.push(client.on('audioPlayback', (ok) => { sound.hidden = ok }))
   tiles.follow(room)
   // 로컬 진단 판에서만 — 영상 화질을 가르는 수치(인코더 · QP · 그린 모양)를 5초마다 남긴다(diag/video.ts)
-  if (j.ticket.diag) offs.push(startVideoDiag({ client, room, userId, demo: 'meet' }))
+  if (j.ticket.diag) {
+    offs.push(startVideoDiag({ client, room, userId, demo: 'meet' }))
+    // 진단 판 — 이 방의 영상 코덱(방 코드 끝 -vp8 · -h264 로 고른다 · server/server.mjs mediaCodecsFor)
+    const codec = el('p', 'muted meet-codec mono', `Video codec ${room.mediaCodecs.video ?? '—'} · room ${j.ticket.code} (local diagnostics)`)
+    slot.prepend(codec)
+  }
   draw()
 
   const deviceText = (what: string, e: unknown): string => (e instanceof OxLensError && e.category === 'device'
