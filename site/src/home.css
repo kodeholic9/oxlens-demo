@@ -173,6 +173,46 @@
 .h-points strong { color: var(--ink); }
 .h-points .h-mono { color: var(--muted); }
 
+/* Numbers — 기록(20261129d §5)의 값과 조건만. 앞선 것 · 뒤진 것을 같은 표에 같은 크기로 */
+.h-cond { max-width: var(--o-text); margin-bottom: 24px; }
+.n-stats { display: grid; gap: 1px; border: 1px solid var(--o-card-line); border-radius: 18px; overflow: hidden; background: var(--o-card-line); }
+.n-stat { display: grid; align-content: start; gap: 6px; min-width: 0; padding: 22px; background: var(--o-card); }
+.n-stat p { margin: 0; }
+.n-label { color: var(--muted); font-size: 0.8rem; font-weight: 600; letter-spacing: 0.05em; text-transform: uppercase; }
+.n-value { font-size: clamp(2rem, 2.4vw + 1.3rem, 2.8rem); font-weight: 800; letter-spacing: -0.03em; line-height: 1.05; font-variant-numeric: tabular-nums; color: var(--ink); }
+.n-value span { font-size: 0.42em; font-weight: 600; letter-spacing: 0; color: var(--muted); }
+.n-vs { color: var(--o-cyan); font-size: 0.9rem; font-weight: 600; }
+.n-foot { color: var(--muted); font-size: 0.8rem; line-height: 1.5; margin: 0; }
+.n-chat { margin: 16px 0 0; padding: 16px 22px; border: 1px solid var(--o-card-line); border-radius: 14px; background: var(--o-card); }
+.n-chat p { margin: 0 0 4px; }
+.n-sub { margin: 40px 0 8px; font-size: 1.2rem; font-weight: 750; }
+.n-cond { margin-bottom: 16px; font-size: 0.92rem; max-width: var(--o-text); }
+.n-table-wrap { overflow-x: auto; border: 1px solid var(--o-card-line); border-radius: 14px; background: var(--o-card); margin-bottom: 8px; }
+.n-table { width: 100%; min-width: 640px; border-collapse: collapse; font-size: 0.9rem; font-variant-numeric: tabular-nums; }
+.n-table th, .n-table td { padding: 12px 14px; border-bottom: 1px solid var(--o-card-line); text-align: left; vertical-align: top; }
+.n-table tbody tr:last-child th, .n-table tbody tr:last-child td { border-bottom: 0; }
+.n-table thead th { color: var(--muted); font-size: 0.75rem; font-weight: 600; letter-spacing: 0.05em; text-transform: uppercase; white-space: nowrap; }
+.n-table tbody th { font-weight: 600; min-width: 200px; }
+.n-table tbody th small { display: block; margin-top: 4px; color: var(--muted); font-weight: 400; font-size: 0.78rem; }
+.n-table td { white-space: nowrap; }
+.n-table td:nth-child(2) { color: var(--ink); font-weight: 700; }
+.n-table td:not(:nth-child(2)) { color: var(--muted); }
+.n-table td.n-ahead, .n-table td.n-behind { white-space: normal; font-weight: 600; min-width: 140px; }
+.n-table td.n-ahead { color: var(--o-cyan); }
+.n-table td.n-behind { color: var(--o-orange-hi); }
+
+@media (max-width: 639px) {
+  .n-table-wrap { overflow: visible; }
+  .n-table { min-width: 0; }
+  .n-table thead { display: none; }
+  .n-table tbody tr { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px 12px; padding: 14px; border-bottom: 1px solid var(--o-card-line); }
+  .n-table tbody tr:last-child { border-bottom: 0; }
+  .n-table tbody th { grid-column: 1 / -1; min-width: 0; padding: 0; border: 0; }
+  .n-table td { padding: 0; border: 0; white-space: normal; }
+  .n-table td::before { content: attr(data-label); display: block; color: var(--muted); font-size: 0.7rem; font-weight: 600; letter-spacing: 0.05em; text-transform: uppercase; }
+  .n-table td.n-ahead, .n-table td.n-behind { grid-column: 1 / -1; min-width: 0; }
+}
+
 .h-contact .h-head { margin-bottom: 12px; }
 .h-contact p { margin: 0 0 12px; }
 .h-mail { color: var(--o-cyan); font-family: var(--mono); font-size: 1.05rem; font-weight: 600; overflow-wrap: anywhere; user-select: all; }
@@ -182,6 +222,7 @@
 .h-foot a { color: var(--o-cyan); }
 
 @media (min-width: 640px) {
+  .n-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .h-actions { display: flex; flex-wrap: wrap; }
   .h-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .h-demos { grid-template-columns: repeat(2, minmax(0, 1fr)); }
@@ -194,6 +235,7 @@
   .h-diffs-band { padding-block: 64px; }
   .h-diffs { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 20px; }
   .h-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .n-stats { grid-template-columns: repeat(4, minmax(0, 1fr)); }
   .h-demos { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   .h-built { grid-template-columns: minmax(0, 0.8fr) minmax(0, 1.2fr); gap: 56px; align-items: start; }
 }

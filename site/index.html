@@ -162,7 +162,72 @@
   <section class="h-band" id="numbers">
     <div class="h-wrap">
       <h2 class="h-head">Numbers</h2>
-      <p class="h-muted">Coming after Raspberry Pi 4 re-measurement.</p>
+      <p class="h-muted h-cond">Measured on a Raspberry Pi 4 (4 cores, 3.7 GiB, wired) running OxLENS 3438226 (v1.13-60), clients on the same LAN, three runs each — 2026-11-29.</p>
+
+      <div class="n-stats">
+        <article class="n-stat">
+          <p class="n-label">PTT floor access, p95</p>
+          <p class="n-value">6–15<span> ms</span></p>
+          <p class="n-vs">3GPP TS 22.179 KPI 1 target: &lt; 300 ms</p>
+          <p class="n-foot">Client request → Floor Granted, on the LAN. Excludes UI and microphone. 636 samples. Tool: oxcap.</p>
+        </article>
+        <article class="n-stat">
+          <p class="n-label">Live broadcast</p>
+          <p class="n-value">300<span> viewers per Pi</span></p>
+          <p class="n-vs">≈ 534 Mbps out · 0% loss at 250 viewers, p95 29–39 ms</p>
+          <p class="n-foot">One publisher, video and audio. Tool: oxcap.</p>
+        </article>
+        <article class="n-stat">
+          <p class="n-label">Video meeting</p>
+          <p class="n-value">40<span> participants</span></p>
+          <p class="n-vs">8-person rooms · loss ≤ 0.013%</p>
+          <p class="n-foot">Everyone publishes and subscribes to everyone in the room. Tool: oxcap.</p>
+        </article>
+        <article class="n-stat">
+          <p class="n-label">Radio listeners</p>
+          <p class="n-value">300<span> listeners</span></p>
+          <p class="n-vs">4 channels × 75 · loss 0–0.09%</p>
+          <p class="n-foot">Two talkers take turns in each channel. Tool: oxcap.</p>
+        </article>
+      </div>
+
+      <div class="n-chat">
+        <p><strong>Chat:</strong> 600 msg/s with response p99 ≤ 20 ms · ceiling ≈ 740 msg/s.</p>
+        <p class="n-foot">SQLite on a RAM disk, 20 members, 100-byte messages. Tool: oxcap.</p>
+      </div>
+
+      <h3 class="n-sub">Against other SFUs</h3>
+      <p class="h-muted n-cond">Same Pi, same browser test rig, three runs each · LiveKit 1.13.11 · mediasoup 3.32.2. Where OxLENS is behind, it says so.</p>
+      <div class="n-table-wrap">
+        <table class="n-table">
+          <thead>
+            <tr><th scope="col">Test</th><th scope="col">OxLENS</th><th scope="col">LiveKit</th><th scope="col">mediasoup</th><th scope="col">OxLENS is</th></tr>
+          </thead>
+          <tbody>
+            <tr>
+              <th scope="row">Freeze while bandwidth is cut to 0.5 Mbit/s<small>Lower is better. Resolution during the cut is the lowest of the three (216–234p).</small></th>
+              <td data-label="OxLENS">0.7–1.2 s</td><td data-label="LiveKit">2.5–2.8 s</td><td data-label="mediasoup">2.4–7.3 s</td><td data-label="OxLENS is" class="n-ahead">Ahead</td>
+            </tr>
+            <tr>
+              <th scope="row">Back to 720p after recovery<small>Lower is better.</small></th>
+              <td data-label="OxLENS">2–3 s</td><td data-label="LiveKit">26–33 s</td><td data-label="mediasoup">2–9 s</td><td data-label="OxLENS is" class="n-ahead">Ahead of LiveKit · even with mediasoup</td>
+            </tr>
+            <tr>
+              <th scope="row">Retransmission recovery at 10% loss<small>Higher is better.</small></th>
+              <td data-label="OxLENS">100%</td><td data-label="LiveKit">81–84%</td><td data-label="mediasoup">92–95%</td><td data-label="OxLENS is" class="n-ahead">Ahead</td>
+            </tr>
+            <tr>
+              <th scope="row">First frame, four joining at once<small>Lower is better.</small></th>
+              <td data-label="OxLENS">745–852 ms</td><td data-label="LiveKit">1,546–1,564 ms</td><td data-label="mediasoup">415–419 ms</td><td data-label="OxLENS is" class="n-behind">Behind mediasoup · ahead of LiveKit</td>
+            </tr>
+            <tr>
+              <th scope="row">Audio concealment under loss<small>Lower is better.</small></th>
+              <td data-label="OxLENS">31–35%</td><td data-label="LiveKit">5–6%</td><td data-label="mediasoup">30–32%</td><td data-label="OxLENS is" class="n-behind">Behind LiveKit (RED) · even with mediasoup</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <p class="n-foot">Tool: rival feature rig (Playwright, Chrome).</p>
     </div>
   </section>
 
