@@ -4,11 +4,15 @@
 // ★방 id 는 이 서버가 짓는다 — `<데모>-<코드>`. 데모 이름과 코드 글자를 여기서 거르므로 페이지가 임의의 방에 토큰을 받아 가지 못한다.
 // ★에코(방문자마다 방 하나)는 입장 때 방 + 에코 봇 하나를 붙인다 — 방을 만들고(수명 TTL 을 준다) · 봇 토큰(participant_type 2)을 발급해
 //   봇 프로세스(bots/echo · loopback 제어 HTTP)에 「이 방에 들어가라」를 부르고 · 봇이 들어간 뒤에 방문자 토큰을 낸다. 봇은 방문자가 나가면 스스로 나간다.
+// ★음성무전 방에는 방 안의 누구든 에코 봇을 부를 수 있다(POST /bot) — 같은 봇 프로세스가 `echo-bot-p-<코드>` 신원으로 그 방에 든다(에코 방 봇 `echo-bot-<코드>` 와 안 겹치게).
+// ★채팅(화상회의) — 채팅 공간을 만드는 관리 입구가 서버에 아직 없다(연:CAND-CHAT-SPACE-ADMIN). 그래서 서버의 개발 · 시험 도구 chat_seed 로
+//   방 id 의 공간(space_id = room_id)을 만들고 들어오는 사람을 멤버로 넣는다(sdk-web examples/web/server.mjs 와 같은 길). OXLENS_CHAT_SEED ·
+//   OXLENS_CHAT_DB 둘 다 있을 때만 하고(hub 시스템 파일 [chat] db 가 같은 sqlite: 파일이어야 한다 · memory: 는 도구가 못 닿는다), 없으면 채팅 없이 연다.
 // --https: 다른 기기(폰)에서 붙는 판 — 브라우저는 https 에서만 마이크 · 카메라를 연다. LAN IP 인증서(mkcert)로 https 를 열고
 //          hub 접속점을 같은 주소 아래로 중계한다. 미디어(RTP)는 sfud 로 곧장 간다.
 //          ★중계는 SDK 가 부르는 경로만 넘긴다 — WS `/ws` 업그레이드 · `GET /rooms` · `GET /rooms/<방>`(재동기). 나머지는 404.
 //          hub 는 loopback 요청을 인증 없이 통과시키고 중계된 요청은 전부 loopback 에서 가므로, 접두 밑을 통째 넘기면 운영 API(`/admin`)가 망에 열린다.
-import { execFileSync } from 'node:child_process'
+import { execFile, execFileSync } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
 import dgram from 'node:dgram'
 import { existsSync, mkdirSync, readFileSync } from 'node:fs'
@@ -18,6 +22,7 @@ import { createServer as createTlsServer } from 'node:https'
 import { connect } from 'node:net'
 import { dirname, extname, join, normalize, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { promisify } from 'node:util'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const STATIC = resolve(process.env.OXLENS_DEMO_STATIC ?? join(HERE, '..', 'build'))
@@ -26,6 +31,10 @@ const BASE = process.env.OXLENS_BASE ?? 'http://127.0.0.1:1974/media'
 const API_KEY = process.env.OXLENS_API_KEY ?? 'ox_k_demo'
 const API_SECRET = process.env.OXLENS_API_SECRET ?? 'ox_s_demo'
 const ECHO_BOT = process.env.OXLENS_ECHO_BOT ?? 'http://127.0.0.1:5591'
+const CHAT_SEED = process.env.OXLENS_CHAT_SEED
+const CHAT_DB = process.env.OXLENS_CHAT_DB
+const CHAT = Boolean(CHAT_SEED && CHAT_DB)
+const CHAT_DEMOS = new Set(['meet'])
 const HTTPS = process.argv.includes('--https')
 const HUB = new URL(BASE)
 const HUB_PATH = HUB.pathname.replace(/\/+$/, '')
@@ -36,9 +45,12 @@ const PER_VISITOR = new Set(['echo'])
 const USER_ID = /^[\p{L}\p{N}_-]{1,24}$/u
 const CODE = /^[a-z0-9-]{1,32}$/
 const BOT_PREFIX = 'echo-bot-'
+const BOT_DEMOS = new Set(['ptt'])
 // 방 수명(연:ROOM.op.ROOM_CREATE `unused_ttl_secs` · `departure_ttl_secs`) — 안 주면 서버 정책값(상용 기본 = 영구)이다.
 // 에코 방은 방문자 하나 + 봇 하나라 다 나가면 바로 거둔다. 봇이 먼저 들어가므로 unused 는 봇이 못 들어간 때의 몫이다.
-const ROOM_TTL = { echo: { unused_ttl_secs: 30, departure_ttl_secs: 5 } }
+// 나눠 드는 방(음성무전 · 화상회의)은 초대받은 사람이 들어올 틈을 둔다 — 아무도 안 오면 120s, 다 나가면 30s 뒤 거둔다.
+const SHARED_TTL = { unused_ttl_secs: 120, departure_ttl_secs: 30 }
+const ROOM_TTL = { echo: { unused_ttl_secs: 30, departure_ttl_secs: 5 }, ptt: SHARED_TTL, meet: SHARED_TTL, kkt: SHARED_TTL }
 
 const MIME = {
   '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8',
@@ -68,8 +80,7 @@ class BotError extends Error {
 }
 
 // 에코 봇을 방에 들인다 — 봇이 들어가 발행까지 끝내야 돌아온다(그 뒤에 방문자가 들어간다)
-async function summonEchoBot(roomId, code) {
-  const user = `${BOT_PREFIX}${code}`
+async function summonEchoBot(roomId, user) {
   const token = await tokenFor(user, 2)
   let r
   try {
@@ -82,6 +93,7 @@ async function summonEchoBot(roomId, code) {
     throw new BotError('bot_unreachable', e instanceof Error ? e.message : String(e))
   }
   if (r.status === 503) throw new BotError('bot_busy')
+  if (r.status === 409) return user
   if (!r.ok) {
     const b = await r.json().catch(() => ({}))
     throw new BotError('bot_failed', `${r.status} ${b.detail ?? b.error ?? ''}`.trim())
@@ -101,6 +113,44 @@ async function readJson(req) {
     if (raw.length > 4096) throw new Error('body too large')
   }
   return JSON.parse(raw || '{}')
+}
+
+const execFileP = promisify(execFile)
+const seeded = new Set()
+
+// 채팅 공간을 마련하고 멤버로 넣는다(chat_seed — 위 머리 주석 · 이미 있는 공간 · 이미 멤버여도 성공한다). 실패해도 입장은 막지 않는다 — 채팅 칸만 안 보인다.
+async function seedChat(spaceId, userId) {
+  try {
+    if (!seeded.has(spaceId)) {
+      await execFileP(CHAT_SEED, [CHAT_DB, 'space', spaceId])
+      seeded.add(spaceId)
+    }
+    await execFileP(CHAT_SEED, [CHAT_DB, 'join', spaceId, userId])
+    return true
+  } catch (e) {
+    console.warn(`[chat] ${spaceId} ${userId} 공간을 마련하지 못함 — ${String(e.stderr ?? e.message ?? e).trim()}`)
+    return false
+  }
+}
+
+// POST /bot { demo, code } — 나눠 드는 방에 에코 봇을 들인다(음성무전만). 이미 있으면 그대로 200.
+async function summon(req, res) {
+  let body
+  try { body = await readJson(req) } catch { return json(res, 400, { error: 'body' }) }
+  const { demo, code } = body
+  if (typeof demo !== 'string' || !BOT_DEMOS.has(demo)) return json(res, 400, { error: 'demo' })
+  if (typeof code !== 'string' || !CODE.test(code)) return json(res, 400, { error: 'code' })
+  const roomId = `${demo}-${code}`
+  try {
+    const bot = await summonEchoBot(roomId, `${BOT_PREFIX}p-${code}`)
+    return json(res, 200, { bot })
+  } catch (e) {
+    if (e instanceof BotError) {
+      console.warn(`[echo] ${roomId} 봇을 붙이지 못함 — ${e.message}`)
+      return json(res, 503, { error: e.code })
+    }
+    return json(res, 502, { error: String(e instanceof Error ? e.message : e) })
+  }
 }
 
 async function issue(req, res) {
@@ -125,8 +175,9 @@ async function issue(req, res) {
     }
     const token = await tokenFor(userId)
     await createRoom(roomId, token, ROOM_TTL[demo])
-    const bot = demo === 'echo' ? await summonEchoBot(roomId, code) : undefined
-    return json(res, 200, { token, base: baseFor(req), roomId, code, ...(bot ? { bot } : {}) })
+    const bot = demo === 'echo' ? await summonEchoBot(roomId, `${BOT_PREFIX}${code}`) : undefined
+    const chat = CHAT && CHAT_DEMOS.has(demo) ? await seedChat(roomId, userId) : false
+    return json(res, 200, { token, base: baseFor(req), roomId, code, ...(bot ? { bot } : {}), ...(chat ? { chat } : {}) })
   } catch (e) {
     if (e instanceof BotError) {
       console.warn(`[echo] ${roomId} 봇을 붙이지 못함 — ${e.message}`)
@@ -267,6 +318,10 @@ async function handle(req, res) {
     if (req.method !== 'POST') { res.writeHead(405); return res.end() }
     return issue(req, res)
   }
+  if (url.pathname === '/bot') {
+    if (req.method !== 'POST') { res.writeHead(405); return res.end() }
+    return summon(req, res)
+  }
   if (req.method !== 'GET' && req.method !== 'HEAD') { res.writeHead(405); return res.end() }
   return serveStatic(res, url.pathname)
 }
@@ -283,6 +338,6 @@ if (HTTPS) {
   })
 } else {
   createServer(handle).listen(PORT, () => {
-    console.log(`oxlens demo  http://localhost:${PORT}   (hub ${BASE} · 에코 봇 ${ECHO_BOT} · 정적 ${STATIC})`)
+    console.log(`oxlens demo  http://localhost:${PORT}   (hub ${BASE} · 에코 봇 ${ECHO_BOT} · 채팅 ${CHAT ? CHAT_DB : '없음'} · 정적 ${STATIC})`)
   })
 }

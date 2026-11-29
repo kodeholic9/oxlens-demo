@@ -7,7 +7,7 @@ OxLens 홈페이지 겸 데모 사이트. 홈 · 데모(음성 에코 · 음성�
 | 폴더 | 내용 |
 |---|---|
 | `site/` | 정적 페이지(TypeScript · 프레임워크 없음). `index.html` 홈 · `demo/` 데모 목록과 데모마다 한 페이지 · `play/` 게임 카드 목록. `src/catalog.ts` 가 데모 · 게임 목록의 단일 출처, `src/dash/` 가 모든 데모 공통의 접는 성능 계기판 |
-| `server/` | 앱 서버 `server.mjs`(Node 18 이상 · 의존성 없음). 정적 파일 · `POST /token`(토큰 발급 · 방 만들기 · 에코 봇 부르기) · `--https`(폰용 · hub 접속점 중계). API 비밀은 여기에만 둔다 |
+| `server/` | 앱 서버 `server.mjs`(Node 18 이상 · 의존성 없음). 정적 파일 · `POST /token`(토큰 발급 · 방 만들기 · 에코 봇 붙이기 · 채팅 공간 마련) · `POST /bot`(음성무전 방에 에코 봇 부르기) · `--https`(폰용 · hub 접속점 중계). API 비밀은 여기에만 둔다 |
 | `bots/echo/` | 음성 에코 봇(Rust · oxpeer). 한 프로세스가 여러 에코 방을 맡고 앱 서버가 loopback 제어 HTTP 로 부른다. oxpeer 가 AGPL-3.0-only 라 이 봇도 같다 |
 
 ## SDK 들여오기
@@ -35,6 +35,8 @@ cd ../oxlens-sdk-web && npm install && npm run build
 ```bash
 cd ../oxlens-sfu && cargo build -p oxhubd -p oxsfud
 ```
+
+`oxhubd` 를 지으면 채팅 공간을 만드는 시험 도구 `chat_seed` 도 같이 생긴다(`target/debug/chat_seed`). 없으면 화상회의가 채팅 없이 뜬다.
 
 ```bash
 npm install
@@ -73,6 +75,7 @@ npm run local:down
 | sfud | 제어 `127.0.0.1:50091` · 미디어 UDP `20031`(LAN IP 로 연다) | `LOCAL_SFU_GRPC_PORT` · `LOCAL_SFU_MEDIA_PORT` |
 | hub 내부 버스 | `127.0.0.1:7491` | `LOCAL_BUS_PORT` |
 | 에코 봇 제어 | `127.0.0.1:5591` | `LOCAL_BOT_PORT` |
+| 채팅 저장소 | `.local/data/chat.db`(sqlite) — hub `[chat] db` 와 앱 서버 `chat_seed` 가 같은 파일을 쓴다 | — |
 | 로그 | `.local/log/hub.out` · `echo-bot.out` · `app.out`(띄울 때마다 새로) | — |
 
 **폰에서 보기**(`npm run local:https`)
@@ -81,7 +84,8 @@ npm run local:down
   - iPhone: 받은 뒤 설정 › 일반 › VPN 및 기기 관리에서 프로파일 설치 → 설정 › 일반 › 정보 › 인증서 신뢰 설정에서 켠다.
   - Android: 설정의 보안(암호화 및 사용자 인증 정보) › 인증서 설치 › CA 인증서(기종마다 메뉴 이름이 다르다).
 - 맥 방화벽을 켜 두었으면 `node`(5590)와 `oxsfud`(UDP 20031)의 들어오는 연결을 허용해야 소리가 오간다.
-- 마이크는 https 에서만 열린다 — 폰은 `local:https` 로만 된다.
+- 마이크 · 카메라는 https 에서만 열린다 — 폰은 `local:https` 로만 된다.
+- 음성무전 · 화상회의는 방에 들어간 뒤 「초대하기」를 펴면 링크와 QR 이 있다. 다른 폰으로 QR 을 비추거나 링크를 보내면 같은 방에 든다.
 
 ## 띄우기(따로따로)
 
@@ -106,6 +110,7 @@ cd bots/echo && cargo run --release
 | `OXLENS_API_KEY` · `OXLENS_API_SECRET` | `ox_k_demo` · `ox_s_demo` | 토큰 발급 계정(hub `system.toml` 의 시연 계정) |
 | `PORT` | `5590` | 앱 서버 포트 |
 | `OXLENS_ECHO_BOT` | `http://127.0.0.1:5591` | 에코 봇 제어 주소(loopback) |
+| `OXLENS_CHAT_SEED` · `OXLENS_CHAT_DB` | 없음 | 채팅 — 둘 다 있으면 화상회의 방의 채팅 공간을 `chat_seed` 로 만든다(아래 「채팅」). `OXLENS_CHAT_DB` 는 hub 시스템 파일 `[chat] db` 와 같은 `sqlite:<경로>` |
 | `OXLENS_DEMO_STATIC` | `build/` | 내보낼 정적 파일 폴더 |
 | `OXLENS_TLS_CERT` · `OXLENS_TLS_KEY` | 없음(mkcert 로 만든다) | `--https` 인증서 |
 
@@ -115,9 +120,31 @@ cd bots/echo && cargo run --release
 
 ## 방과 토큰
 
-`POST /token { demo, userId, code? }` → `{ token, base, roomId, code, bot? }`. 방 id 는 앱 서버가 `<데모>-<코드>` 로 짓는다. 에코는 방문자마다 방 하나라 코드를 늘 앱 서버가 무작위로 짓고(받은 코드는 쓰지 않는다), 나머지 데모는 방 코드를 받는다. 데모 이름 · 이름 · 코드 글자는 앱 서버가 거른다. 토큰 재발급은 `{ demo, userId, code, refresh: true }` — 에코 방 · 봇은 그대로 두고 토큰만 낸다.
+`POST /token { demo, userId, code? }` → `{ token, base, roomId, code, bot?, chat? }`. 방 id 는 앱 서버가 `<데모>-<코드>` 로 짓는다. 에코는 방문자마다 방 하나라 코드를 늘 앱 서버가 무작위로 짓고(받은 코드는 쓰지 않는다), 나머지 데모는 방 코드를 받는다. 데모 이름 · 이름 · 코드 글자는 앱 서버가 거른다. 토큰 재발급은 `{ demo, userId, code, refresh: true }` — 에코 방 · 봇은 그대로 두고 토큰만 낸다.
 
 에코 입장 차례: 방 만들기(수명 `unused_ttl_secs` 30 · `departure_ttl_secs` 5 — 안 주면 서버 정책값이고 상용 기본은 영구다) → 봇 토큰 발급(`echo-bot-<코드>` · participant_type 2) → 봇에 `POST /rooms` → 봇이 들어가 반이중 오디오를 발행한 뒤 방문자 토큰을 낸다. 봇을 못 붙이면 `503 { error: bot_unreachable | bot_failed | bot_busy }` 이고 페이지가 일반어로 알린다. `echo-bot-` 으로 시작하는 이름은 방문자가 쓰지 못한다.
+
+나눠 드는 방(음성무전 · 화상회의)은 수명 `unused_ttl_secs` 120 · `departure_ttl_secs` 30 으로 만든다 — 초대받은 사람이 들어올 틈을 두고, 다 나가면 30초 뒤 거둔다. 페이지는 들어간 뒤 주소창에 `?code=<방 코드>` 를 실어 그 주소가 곧 초대 링크가 되고, 그 링크로 오면 방 코드 칸이 채워져 있다.
+
+`POST /bot { demo: 'ptt', code }` — 음성무전 방에 에코 봇을 들인다(`echo-bot-p-<코드>` · 에코 방의 봇 이름 `echo-bot-<코드>` 와 안 겹친다). 이미 있으면 200 · 봇을 못 붙이면 `503 { error }`(에코와 같은 코드). 봇은 방에 다른 사람이 없어진 뒤 5초에 스스로 나간다.
+
+## 음성무전 · 화상회의
+
+| | 음성무전 `/demo/ptt/` | 화상회의 `/demo/meet/` |
+|---|---|---|
+| 마이크 | `room.ptt.enable()` 로 반이중 발행 → `LocalTrack.setDuplex('full'·'half')` 로 같은 마이크를 바꾼다(다시 발행 · 재협상 없음 — SDK 정의서 §8-1-1). full 에서는 PTT 버튼이 꺼지고 「마이크 끄기」(`setMuted`)가 나온다 | `client.media.enableMicrophone()` · 끄고 켜기는 `setMuted` |
+| 영상 | 「영상 켜기」 = `client.media.enableCamera({ simulcast: false })` · 끄기 = `stop()`. 작은 칸 가로 한 줄로 PTT 버튼 위에 둔다(화면 밖 영상은 SDK 가 받기를 멈추므로) | `enableCamera({ simulcast: true })` · 끄고 켜기는 `setMuted`. 사람마다 칸 하나(375 폭 두 칸씩) · 상대가 끄면 칸에 「마이크 꺼짐 · 카메라 꺼짐」 |
+| 보이는 것 | 지금 말하는 사람 · 내 상태(듣는 중 · 요청 중 · 대기 중 n번째 · 말하는 중 · 통화 중) · full duplex 로 말하는 사람 · 말하기 허가까지 ms | 영상 격자 · 채팅 |
+| 혼자일 때 | 「에코 봇 부르기」(`POST /bot`) — 버튼을 누르고 한 말을 봇이 되돌려 준다(full duplex 소리는 되돌리지 않는다) | — |
+| 영상무전(반이중 영상) | 넣지 않는다(20260624 보류) | — |
+
+## 채팅(화상회의)
+
+채팅 공간을 만드는 관리 입구가 서버에 아직 없다(연동규격 CAND-CHAT-SPACE-ADMIN). 그래서 앱 서버가 서버의 **개발 · 시험 도구** `chat_seed` 로 방 id 와 같은 이름의 공간(space_id = room_id)을 만들고 들어오는 사람을 멤버로 넣는다(sdk-web `examples/web/server.mjs` 와 같은 길). 이미 있는 공간 · 이미 멤버여도 성공이다. 실패해도 입장은 되고 채팅 칸만 안 보인다.
+
+- 조건: hub 시스템 파일 `[chat] db = "sqlite:<경로>"` 와 앱 서버 `OXLENS_CHAT_DB` 가 **같은 파일** · 같은 기계. `memory:` 는 hub 프로세스 안에만 있어 도구가 못 닿는다. `npm run local` 은 둘을 맞춰 띄운다.
+- 멤버는 나가도 빼지 않고 공간도 지우지 않는다 — sqlite 파일이 방 수만큼 자란다(`.local/` 은 띄울 때마다 남는다 · 지우려면 `.local/data/chat.db` 를 지운다).
+- 공간 관리 입구가 서버에 생기면 `seedChat`(server/server.mjs)을 그것으로 바꾼다.
 
 ## 에코 봇(`bots/echo`)
 
@@ -137,7 +164,7 @@ cd bots/echo && cargo run --release
 |---|---|
 | 서버별 RTT · 손실 · 송수신 kbps · 추정 대역 · 지터 · 지터 버퍼 · 메움 · fps · 시뮬캐스트 층 · NACK · PLI | `client.diagnostics.on('stats')` 의 서버별 `{ pub, sub, network }` — 앞 표본과의 차는 계기판이 낸다 |
 | 연결 품질 등급 | `client.session.quality` · `session` 사건 |
-| PTT grant latency | `room.ptt` 의 `state` 바뀜 시각 |
+| PTT grant latency | `room.ptt` 의 `state` 바뀜 시각 — PTT 를 쓰는 데모(에코 · 음성무전)에만 보인다 |
 
 Jitter · Jitter buffer · Concealment 는 그 1초에 패킷을 받은 줄만 센다 — 반이중은 아무도 말하지 않는 동안 받는 것이 없고, 그 사이 재생기가 채운 침묵을 세면 Concealment 가 100 % 로 보인다.
 

@@ -4,6 +4,8 @@
 //   node scripts/local.mjs down                         다른 창에서 띄운 것까지 내린다(.local/pids.json)
 // hub · sfud 는 형제 저장소 oxlens-sfu 의 바이너리를 쓴다(짓지 않는다 — 그 target 은 다른 작업과 같이 쓴다).
 // 포트는 2층 시험(oxe2epy · hub 1974~1976)과 겹치지 않게 1984 판을 기본으로 둔다. 설정 파일 · 로그는 .local/ 에 둔다(git 밖).
+// 채팅(화상회의): hub 의 채팅 저장소를 .local/data/chat.db(sqlite)로 켜고, 공간은 앱 서버가 서버의 개발 · 시험 도구 chat_seed 로 만든다
+// (공간 관리 입구가 아직 없다 — server/server.mjs 머리). chat_seed 가 없으면 채팅 없이 띄운다.
 import { spawn, spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { connect } from 'node:net'
@@ -16,6 +18,9 @@ const LOCAL = join(ROOT, '.local')
 const PIDS = join(LOCAL, 'pids.json')
 const BOT_DIR = join(ROOT, 'bots', 'echo')
 const BOT_BIN = join(BOT_DIR, 'target', 'release', 'oxlens-echo-bot')
+const CHAT_SEED = join(SFU, 'target', 'debug', 'chat_seed')
+const CHAT_DB = `sqlite:${join(LOCAL, 'data', 'chat.db')}`
+const CHAT = existsSync(CHAT_SEED)
 
 const env = (k, d) => Number(process.env[k] ?? d)
 const PORT = {
@@ -111,7 +116,10 @@ root = "${join(LOCAL, 'data')}"
 listen = ["tcp/127.0.0.1:${PORT.bus}"]
 connect = []
 namespace = "oxdemolocal"
-`
+${CHAT ? `
+[chat]
+db = "${CHAT_DB}"
+` : ''}`
 }
 
 async function up() {
@@ -167,7 +175,7 @@ async function up() {
     start('echo-bot', BOT_BIN, ['--listen', `127.0.0.1:${PORT.bot}`], { cwd: BOT_DIR })
     await waitPort(PORT.bot, 'echo-bot')
     start('app', process.execPath, [join(ROOT, 'server', 'server.mjs'), ...(HTTPS ? ['--https'] : [])], {
-      env: { OXLENS_BASE: base, OXLENS_ECHO_BOT: `http://127.0.0.1:${PORT.bot}`, PORT: String(PORT.app) },
+      env: { OXLENS_BASE: base, OXLENS_ECHO_BOT: `http://127.0.0.1:${PORT.bot}`, PORT: String(PORT.app), ...(CHAT ? { OXLENS_CHAT_SEED: CHAT_SEED, OXLENS_CHAT_DB: CHAT_DB } : {}) },
     })
     await waitPort(PORT.app, 'app')
   } catch (e) {
@@ -179,6 +187,7 @@ async function up() {
   console.log('\n떴다 —')
   console.log(`  hub      ${base}  (sfud 미디어 UDP ${PORT.sfuMedia} · 제어 ${PORT.sfuGrpc})`)
   console.log(`  에코 봇  http://127.0.0.1:${PORT.bot}/rooms`)
+  console.log(`  채팅     ${CHAT ? CHAT_DB : `없음 — ${CHAT_SEED} 가 없다(oxlens-sfu 에서 cargo build -p oxhubd --bin chat_seed)`}`)
   for (const l of appLine) console.log(`  ${l.trim()}`)
   console.log(`  로그     ${join(LOCAL, 'log')}/`)
   console.log('Ctrl+C 로 모두 내린다(다른 창에서는 npm run local:down)')

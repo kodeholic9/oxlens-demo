@@ -1,4 +1,283 @@
 // author: kodeholic (powered by Claude)
-import { mountDemo } from './shell'
+// ② 음성무전 — 방 코드로 여럿이 든다. 반이중 음성(PTT · 발언권) · 같은 마이크를 full/half duplex 로 전환 · 전이중 영상 켜고 끄기 · 혼자면 에코 봇 부르기.
+// · 마이크는 하나다 — ptt.enable() 이 반이중으로 발행한 LocalTrack 을 LocalTrack.setDuplex('full'|'half') 로 바꾼다. 다시 발행 · 재협상 없이 트랙 설정 요청 하나(SDK:RULE-PUB-DUPLEX-SWITCH).
+//   full 이면 상대에게 내 개인 소리 트랙이 살아나고(active) 발언권 없이 들린다. half 로 돌아가면 그 트랙이 잠들고 소리는 다시 발언권을 따른다.
+// · 영상은 전이중 카메라 하나(client.media.enableCamera · 단일 레이어) — 켜면 상대 격자에 칸이 생기고 끄면(stop) 사라진다. 영상무전(반이중 영상)은 넣지 않는다(20260624 보류).
+// · 에코 봇은 음성 에코의 bots/echo 를 그대로 쓴다 — 앱 서버 POST /bot 이 이 방에 들인다. 봇은 발언권으로 들은 말만 되돌려 준다(full duplex 소리는 되돌리지 않는다).
+// 값은 SDK 공개 표면만 쓴다(room.ptt · client.media · LocalTrack · RemoteTrack).
+import { OxLensError, type LocalTrack, type PttState, type RemoteTrack } from '@oxlens/sdk'
+import { el } from '../chrome'
+import { bindHold } from './hold'
+import { mountDemo, Notice, type Joined } from './shell'
+import { Tiles } from './tiles'
 
-mountDemo('ptt')
+type View = 'preparing' | 'idle' | 'requesting' | 'queued' | 'talking' | 'full' | 'switching' | 'blocked'
+
+const LABEL: Record<View, string> = {
+  preparing: '마이크 준비 중',
+  idle: '듣는 중',
+  requesting: '요청 중',
+  queued: '대기 중',
+  talking: '말하는 중',
+  full: '통화 중 · full duplex',
+  switching: '바꾸는 중',
+  blocked: '마이크를 쓸 수 없음',
+}
+
+const BUTTON: Record<View, string> = {
+  preparing: '준비 중',
+  idle: '누르고 말하기',
+  requesting: '누르고 말하기',
+  queued: '대기 중',
+  talking: '말하는 중',
+  full: '버튼 없이 말하기',
+  switching: '바꾸는 중',
+  blocked: '마이크 꺼짐',
+}
+
+const BOT_ERROR: Record<string, string> = {
+  bot_unreachable: '에코 봇을 시작하지 못했습니다. 잠시 뒤 다시 시도해 주세요.',
+  bot_failed: '에코 봇을 시작하지 못했습니다. 잠시 뒤 다시 시도해 주세요.',
+  bot_busy: '지금은 에코 봇을 이용하는 분이 많습니다. 잠시 뒤 다시 시도해 주세요.',
+}
+
+async function summonBot(code: string): Promise<void> {
+  const r = await fetch('/bot', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ demo: 'ptt', code }) })
+  if (r.ok) return
+  const b = (await r.json().catch(() => ({}))) as { error?: string }
+  throw new Notice(BOT_ERROR[String(b.error)] ?? `에코 봇을 부르지 못했습니다 — ${String(b.error ?? r.status)}`)
+}
+
+function seg(label: string, sub: string): HTMLButtonElement {
+  const b = el('button', 'seg')
+  b.type = 'button'
+  b.append(el('strong', '', label), el('span', '', sub))
+  return b
+}
+
+function ptt(j: Joined): () => void {
+  const { client, room, userId, slot, dash, ticket } = j
+  const floor = room.ptt
+  floor.input = 'hold'
+
+  const box = el('section', 'radio')
+  const now = el('p', 'radio-now')
+  const nowName = el('strong', '', '없음')
+  now.append('지금 말하는 사람 ', nowName)
+  const state = el('p', 'radio-state', LABEL.preparing)
+  state.setAttribute('aria-live', 'polite')
+  const btn = el('button', 'ptt-big', BUTTON.preparing)
+  btn.type = 'button'
+  btn.disabled = true
+
+  const modes = el('div', 'segs')
+  modes.setAttribute('role', 'group')
+  modes.setAttribute('aria-label', '말하기 방식')
+  const halfBtn = seg('half duplex', '버튼을 누르는 동안 말하기')
+  const fullBtn = seg('full duplex', '버튼 없이 서로 말하기')
+  modes.append(halfBtn, fullBtn)
+
+  const tools = el('div', 'radio-tools')
+  const muteBtn = el('button', '', '마이크 끄기')
+  muteBtn.type = 'button'
+  muteBtn.hidden = true
+  const camBtn = el('button', '', '영상 켜기')
+  camBtn.type = 'button'
+  const botBtn = el('button', '', '에코 봇 부르기')
+  botBtn.type = 'button'
+  tools.append(muteBtn, camBtn, botBtn)
+
+  const talkers = el('p', 'muted radio-full')
+  talkers.hidden = true
+  const grant = el('p', 'muted radio-grant')
+  grant.hidden = true
+  const sound = el('p', 'echo-sound', '소리가 꺼져 있습니다. 화면을 한 번 눌러 주세요.')
+  sound.hidden = true
+  const hint = el('p', 'muted radio-hint', '혼자라면 에코 봇을 불러 보세요. 버튼을 누르고 말한 것을 봇이 그대로 되돌려 줍니다.')
+  const err = el('p', 'error')
+  err.setAttribute('role', 'alert')
+  err.hidden = true
+
+  const tiles = new Tiles(userId, { keepEmpty: false, strip: true })
+  box.append(now, state, btn, modes, tools, talkers, grant, sound, err, hint)
+  slot.append(tiles.root, box)
+
+  let ready = false
+  let blocked = false
+  let switching = false
+  let holding = false
+  let speaker: string | null = null
+  let mic: LocalTrack | null = null
+  let cam: LocalTrack | null = null
+  let camBusy = false
+  let botBusy = false
+  const offs: (() => void)[] = []
+
+  const fail = (text: string | null): void => { err.hidden = text === null; err.textContent = text ?? '' }
+  const describe = (e: unknown): string => (e instanceof Notice ? e.message : e instanceof OxLensError ? e.name : String(e))
+
+  const view = (): View => {
+    if (blocked) return 'blocked'
+    if (!ready || !mic) return 'preparing'
+    if (switching) return 'switching'
+    if (mic.duplex === 'full') return 'full'
+    const s = floor.state
+    if (s.phase === 'has_permission') return 'talking'
+    if (s.phase === 'queued') return 'queued'
+    if (s.arming || s.phase === 'pending_request') return 'requesting'
+    return 'idle'
+  }
+
+  const draw = (): void => {
+    const v = view()
+    const s: PttState = floor.state
+    let label = LABEL[v]
+    if (v === 'queued') label = s.acceptPending ? '차례가 왔습니다 · 다시 누르세요' : `대기 중${s.queue ? ` · ${s.queue.position}번째` : ''}`
+    if (v === 'full' && mic?.muted) label = '마이크 꺼짐 · full duplex'
+    state.textContent = label
+    state.dataset['view'] = v
+    btn.dataset['view'] = v
+    btn.textContent = BUTTON[v]
+    btn.disabled = v === 'preparing' || v === 'blocked' || v === 'full' || v === 'switching'
+    btn.setAttribute('aria-pressed', String(v === 'talking'))
+    nowName.textContent = speaker === null ? '없음' : speaker === userId ? `${speaker} (나)` : speaker
+    now.dataset['on'] = String(speaker !== null)
+    const d = mic?.duplex ?? 'half'
+    halfBtn.setAttribute('aria-pressed', String(d === 'half'))
+    fullBtn.setAttribute('aria-pressed', String(d === 'full'))
+    halfBtn.disabled = fullBtn.disabled = !ready || !mic || switching
+    muteBtn.hidden = d !== 'full'
+    muteBtn.textContent = mic?.muted ? '마이크 켜기' : '마이크 끄기'
+    muteBtn.setAttribute('aria-pressed', String(mic?.muted ?? false))
+    camBtn.textContent = cam ? '영상 끄기' : '영상 켜기'
+    camBtn.setAttribute('aria-pressed', String(cam !== null))
+    camBtn.disabled = camBusy
+    const botHere = room.participants.some((p) => p.participantType === 'bot')
+    botBtn.textContent = botHere ? '에코 봇이 있음' : '에코 봇 부르기'
+    botBtn.disabled = botBusy || botHere
+  }
+
+  /** full duplex 로 말하는 사람 — 살아 있는 개인 소리 트랙의 주인 */
+  const drawTalkers = (): void => {
+    const who = room.tracks.filter((t: RemoteTrack) => t.type === 'individual' && t.kind === 'audio' && t.active && t.userId).map((t) => t.userId as string)
+    if (mic?.duplex === 'full') who.unshift(`${userId} (나)`)
+    talkers.hidden = who.length === 0
+    talkers.textContent = `full duplex 로 말하는 사람 · ${[...new Set(who)].join(', ')}`
+  }
+
+  const down = (): void => {
+    void client.media.startAudio().catch(() => undefined)
+    const v = view()
+    if (holding || (v !== 'idle' && v !== 'queued' && v !== 'requesting')) return
+    holding = true
+    fail(null)
+    floor.press({ source: 'user' }).catch((e: unknown) => { if (e instanceof OxLensError) fail(`말하기를 시작하지 못했습니다 — ${e.name}`) })
+  }
+  const up = (): void => {
+    if (!holding) return
+    holding = false
+    void floor.release().catch(() => undefined)
+  }
+
+  const setDuplex = async (d: 'full' | 'half'): Promise<void> => {
+    if (!mic || switching || mic.duplex === d) return
+    switching = true
+    fail(null)
+    draw()
+    if (holding) { holding = false; await floor.release().catch(() => undefined) }
+    try {
+      await mic.setDuplex(d)
+    } catch (e) {
+      fail(`말하기 방식을 바꾸지 못했습니다 — ${describe(e)}`)
+    } finally {
+      switching = false
+      draw()
+      drawTalkers()
+    }
+  }
+
+  const toggleMute = async (): Promise<void> => {
+    if (!mic) return
+    try { await mic.setMuted(!mic.muted) } catch (e) { fail(`마이크를 바꾸지 못했습니다 — ${describe(e)}`) }
+    draw()
+  }
+
+  const toggleCam = async (): Promise<void> => {
+    if (camBusy) return
+    camBusy = true
+    fail(null)
+    draw()
+    try {
+      if (cam) {
+        const c = cam
+        cam = null
+        tiles.setLocal(null)
+        await c.stop()
+      } else {
+        cam = await client.media.enableCamera({ simulcast: false })
+        offs.push(cam.on('ended', () => { cam = null; tiles.setLocal(null); draw() }))
+        tiles.setLocal(cam)
+      }
+    } catch (e) {
+      cam = null
+      tiles.setLocal(null)
+      fail(e instanceof OxLensError && e.category === 'device'
+        ? '카메라를 쓸 수 없습니다. 브라우저에서 이 사이트의 카메라 사용을 허용해 주세요.'
+        : `영상을 켜지 못했습니다 — ${describe(e)}`)
+    } finally {
+      camBusy = false
+      draw()
+    }
+  }
+
+  const callBot = async (): Promise<void> => {
+    if (botBusy) return
+    botBusy = true
+    fail(null)
+    draw()
+    try { await summonBot(ticket.code) } catch (e) { fail(describe(e)) } finally { botBusy = false; draw() }
+  }
+
+  offs.push(bindHold(btn, down, up))
+  const click = (b: HTMLElement, fn: () => void): void => { b.addEventListener('click', fn); offs.push(() => b.removeEventListener('click', fn)) }
+  click(halfBtn, () => void setDuplex('half'))
+  click(fullBtn, () => void setDuplex('full'))
+  click(muteBtn, () => void toggleMute())
+  click(camBtn, () => void toggleCam())
+  click(botBtn, () => void callBot())
+  const wake = (): void => { void client.media.startAudio().catch(() => undefined) }
+  document.addEventListener('pointerdown', wake)
+  offs.push(() => document.removeEventListener('pointerdown', wake))
+
+  offs.push(floor.on('state', () => draw()))
+  offs.push(floor.on('speaker', (e) => { speaker = e.userId; draw() }))
+  offs.push(floor.on('denied', () => fail('지금은 말할 수 없습니다. 다른 사람이 말을 마친 뒤 다시 눌러 주세요.')))
+  offs.push(floor.on('revoked', () => fail('말하기가 중단되었습니다. 다시 눌러 주세요.')))
+  offs.push(floor.on('granted', () => fail(null)))
+  offs.push(room.on('participants', () => draw()))
+  offs.push(client.on('audioPlayback', (ok) => { sound.hidden = ok }))
+  offs.push(dash.onGrant((g) => { grant.hidden = false; grant.textContent = `말하기 허가까지 ${g.ms.toFixed(0)} ms${g.queued ? ' (차례 기다림 포함)' : ''}` }))
+  tiles.follow(room, drawTalkers)
+
+  floor.enable()
+    .then(() => {
+      mic = client.media.tracks.find((t) => t.kind === 'audio' && t.duplex === 'half') ?? null
+      ready = true
+      draw()
+    })
+    .catch((e: unknown) => {
+      blocked = true
+      draw()
+      fail(e instanceof OxLensError && e.category === 'device'
+        ? '마이크를 쓸 수 없습니다. 브라우저에서 이 사이트의 마이크 사용을 허용한 뒤 다시 들어와 주세요.'
+        : `마이크를 준비하지 못했습니다 — ${describe(e)}`)
+    })
+  draw()
+
+  return () => {
+    offs.forEach((off) => off())
+    tiles.dispose()
+  }
+}
+
+mountDemo('ptt', { onJoined: ptt })

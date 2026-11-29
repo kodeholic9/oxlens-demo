@@ -5,6 +5,7 @@ import { createClient, OxLensError, type OxLensClient, type Participant, type Ro
 import { DEMOS, type Demo, type DemoId } from '../catalog'
 import { el, mountChrome } from '../chrome'
 import { Dash } from '../dash/dash'
+import { Invite } from './invite'
 
 const STATS_INTERVAL_MS = 1000
 const NAME_KEY = 'oxlens-demo.name'
@@ -21,6 +22,8 @@ export interface Ticket {
   readonly code: string
   /** 에코처럼 앱 서버가 봇을 붙인 방이면 그 봇의 user_id */
   readonly bot?: string
+  /** 앱 서버가 이 방의 채팅 공간(space_id = room_id)을 마련하고 나를 멤버로 넣었는가 */
+  readonly chat?: boolean
 }
 
 /** 들어간 방 위에 데모마다의 기능을 얹는 재료 — 돌려준 함수는 나갈 때 부른다 */
@@ -36,6 +39,8 @@ export interface Joined {
 
 export interface DemoHooks {
   onJoined?(j: Joined): (() => void) | Promise<() => void>
+  /** false = PTT 를 안 쓰는 데모(계기판의 PTT grant latency 칸을 숨긴다) */
+  ptt?: boolean
 }
 
 /** 앱 서버가 알려 준 오류 코드 → 일반어 문구(그대로 보인다) */
@@ -73,7 +78,10 @@ async function ticket(demo: DemoId, userId: string, code: string | null, refresh
     throw new Error(`토큰을 받지 못했습니다 — ${String(b['error'] ?? r.status)}`)
   }
   const bot = typeof b['bot'] === 'string' ? b['bot'] : undefined
-  return { token: String(b['token']), base: String(b['base']), roomId: String(b['roomId']), code: String(b['code']), ...(bot ? { bot } : {}) }
+  return {
+    token: String(b['token']), base: String(b['base']), roomId: String(b['roomId']), code: String(b['code']),
+    ...(bot ? { bot } : {}), ...(b['chat'] === true ? { chat: true } : {}),
+  }
 }
 
 function describe(e: unknown): string {
@@ -106,7 +114,9 @@ export function mountDemo(id: DemoId, hooks: DemoHooks = {}): void {
     codeInput = el('input')
     codeInput.name = 'code'; codeInput.required = true; codeInput.maxLength = 32
     codeInput.pattern = '[a-z0-9\\-]{1,32}'; codeInput.autocapitalize = 'off'; codeInput.spellcheck = false
-    codeInput.value = remembered(CODE_KEY(id)) ?? 'lobby'
+    // 초대 링크(`?code=`)로 왔으면 그 방 코드가 먼저다
+    const invited = new URLSearchParams(location.search).get('code')
+    codeInput.value = invited && CODE.test(invited) ? invited : remembered(CODE_KEY(id)) ?? 'lobby'
     codeLabel.append(codeInput)
     form.append(codeLabel)
   }
@@ -121,7 +131,8 @@ export function mountDemo(id: DemoId, hooks: DemoHooks = {}): void {
   const slot = el('div', 'demo-slot')
   const leave = el('button', '', '나가기')
   leave.type = 'button'
-  live.append(status, slot, el('h2', '', '참가자'), roster, leave)
+  const invite = demo.room === 'shared' ? new Invite() : null
+  live.append(status, ...(invite ? [invite.root] : []), slot, el('h2', '', '참가자'), roster, leave)
 
   const err = el('p', 'error')
   err.setAttribute('role', 'alert')
@@ -149,6 +160,7 @@ export function mountDemo(id: DemoId, hooks: DemoHooks = {}): void {
     status.textContent = '연결 전'
     roster.replaceChildren()
     slot.replaceChildren()
+    invite?.clear()
   }
 
   const enter = async (userId: string, code: string | null): Promise<void> => {
@@ -173,10 +185,17 @@ export function mountDemo(id: DemoId, hooks: DemoHooks = {}): void {
     }
     const r = await c.join(t.roomId, { mode: 'talk' })
     room = r
+    if (invite) {
+      // 주소창의 주소가 곧 초대 링크가 되게 방 코드를 싣는다
+      const url = new URL(location.href)
+      url.searchParams.set('code', t.code)
+      history.replaceState(null, '', url)
+      invite.show(url.href, t.code)
+    }
     drawRoster(r.participants, userId)
     offs.push(r.on('participants', (list) => drawRoster(list, userId)))
     offs.push(r.on('forced', (e) => { showError(`방에서 퇴장되었습니다 — ${e.cause}`); void close() }))
-    offs.push(dash.watchPtt(r.ptt))
+    if (hooks.ptt !== false) offs.push(dash.watchPtt(r.ptt))
     if (hooks.onJoined) offs.push(await hooks.onJoined({ client: c, room: r, userId, ticket: t, dash, slot }))
   }
 

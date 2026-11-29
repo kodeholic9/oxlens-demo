@@ -51,6 +51,8 @@ export class Dash {
   private readonly grants: Grant[] = []
   private readonly grantFns = new Set<(g: Grant) => void>()
   private quality: Quality | null = null
+  /** PTT 를 쓰는 데모만 PTT grant latency 칸을 보인다(watchPtt 를 부른 동안) */
+  private pttWatched = 0
   private open = readOpen()
 
   constructor(parent: HTMLElement = document.body) {
@@ -110,7 +112,10 @@ export class Dash {
       }
       if (idle(s) && (requested || s.lastEnd === 'arm_failed')) since = null
     }
-    return ptt.on('state', on)
+    this.pttWatched++
+    this.render()
+    const off = ptt.on('state', on)
+    return () => { off(); this.pttWatched--; this.render() }
   }
 
   /** 누름 → 허가가 잴 때마다 받는다(데모 화면이 같은 값을 보인다) — 돌려준 함수로 뗀다 */
@@ -168,8 +173,9 @@ export class Dash {
       q ? QUALITY[q] : 'Not connected',
       `RTT ${fmt(maxOf((s) => s.rttMs), 0, 'ms')}`,
       `Loss ${fmt(maxOf((s) => s.lossPct), 1, '%')}`,
-      `PTT grant ${g ? `${fmt(g.ms, 0, 'ms')}${g.queued ? ' (queued)' : ''}` : '—'}`,
+      ...(this.pttWatched > 0 ? [`PTT grant ${g ? `${fmt(g.ms, 0, 'ms')}${g.queued ? ' (queued)' : ''}` : '—'}`] : []),
     ].join(' · ')
+    this.pttBox.hidden = this.pttWatched === 0
     if (!this.open) return
     this.renderPtt()
     this.renderServers()

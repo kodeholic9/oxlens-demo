@@ -15,7 +15,8 @@
     "local:down": "node scripts/local.mjs down"
   },
   "dependencies": {
-    "@oxlens/sdk": "file:../oxlens-sdk-web"
+    "@oxlens/sdk": "file:../oxlens-sdk-web",
+    "uqr": "0.1.3"
   },
   "devDependencies": {
     "typescript": "5.9.3",
