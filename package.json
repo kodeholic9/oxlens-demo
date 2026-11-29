@@ -12,13 +12,15 @@
     "start": "npm run build && npm run serve",
     "local": "node scripts/local.mjs up",
     "local:https": "node scripts/local.mjs up --https",
-    "local:down": "node scripts/local.mjs down"
+    "local:down": "node scripts/local.mjs down",
+    "check:echo": "node scripts/check-echo.mjs"
   },
   "dependencies": {
     "@oxlens/sdk": "file:../oxlens-sdk-web",
     "uqr": "0.1.3"
   },
   "devDependencies": {
+    "playwright": "1.63.0",
     "typescript": "5.9.3",
     "vite": "8.3.8"
   },

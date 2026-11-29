@@ -1,7 +1,7 @@
 // author: kodeholic (powered by Claude)
 //! 에코 방 하나의 일생 — 들어가기 · 방문자 기다리기 · 되울리기 · 나가기.
 //! 되울림은 oxpeer 예제 `agent_echo --mode echo` 와 같은 API 길이다(받아 두기 → 화자가 놓으면 발언권 누르기 → 허가 사이에 되돌려 말하기 → 놓기).
-//! 다른 점: 받은 패킷의 RTP 시각 차로 간격을 되살린다(브라우저 무전 프로필은 DTX 라 침묵 구간의 패킷 간격이 20ms 가 아니다) ·
+//! 다른 점: 받은 패킷의 RTP 시각 차로 간격을 되살린다(브라우저 무전 프로필은 DTX 라 침묵 구간의 패킷 간격이 20ms 가 아니다) · 패딩만 든 패킷은 담지 않는다 ·
 //! 방문자가 나가면 · 끝내 안 오면 · 상한 시간이 차면 스스로 나간다.
 
 use std::sync::{Arc, Mutex};
@@ -63,6 +63,8 @@ pub struct EchoStat {
     pub gated: u64,
     /// 다 넣은 뒤 놓기까지(drain) ms
     pub drain_ms: u64,
+    /// 받아 둔 패킷 중 RTP 시각이 앞 패킷보다 크지 않은 것(같거나 역행) — (순번 · 앞과의 차 ms · seq · 페이로드 바이트) 앞 8개
+    pub odd: Vec<(u32, i64, u16, usize)>,
 }
 
 fn span_ms(first: u32, last: u32) -> u64 {
@@ -116,6 +118,7 @@ fn set(board: &Board, room: &str, f: impl FnOnce(&mut Status)) {
 /// 들은 패킷 하나 — 페이로드와 RTP 시각(간격을 되살릴 재료)
 struct Heard {
     ts: u32,
+    seq: u16,
     payload: Bytes,
 }
 
@@ -224,6 +227,11 @@ impl State {
         if p.room != self.room || p.kind != "audio" || p.user_id.is_some() || !from_other {
             return;
         }
+        // ★패딩만 든 RTP(페이로드 0 바이트)는 말소리 프레임이 아니다 — 브라우저가 대역을 재려고 오디오 스트림에 앞 패킷과 같은 RTP 시각 · 새 seq 로 끼워 보낸다.
+        //   담으면 되돌릴 때 한 프레임(20ms)씩 빈 소리가 끼고 되울림이 그만큼 길어진다(check:echo 실측 — 8s 말에 3~9개)
+        if p.payload.is_empty() {
+            return;
+        }
         if self.speaker.is_none() {
             let l = self.late.get_or_insert((p.timestamp, p.timestamp, 0));
             l.1 = p.timestamp;
@@ -239,7 +247,7 @@ impl State {
                 self.held += Duration::from_millis(u64::from(ticks / OPUS_RATE_PER_MS)).min(MAX_GAP);
             }
         }
-        self.heard.push(Heard { ts: p.timestamp, payload: p.payload });
+        self.heard.push(Heard { ts: p.timestamp, seq: p.sequence, payload: p.payload });
     }
 
     /// 방문자를 기다리는 시한 — 처음엔 `arrive` · 한 번 왔다 나간 뒤엔 `grace`
@@ -312,6 +320,16 @@ pub async fn run(t: Ticket, live: Live, lim: Limits, board: Board) {
                     sent: after.frames_sent - before.frames_sent,
                     gated: after.frames_gated - before.frames_gated,
                     drain_ms,
+                    odd: packets
+                        .windows(2)
+                        .enumerate()
+                        .filter_map(|(i, w)| {
+                            let d = w[1].ts.wrapping_sub(w[0].ts);
+                            (d == 0 || d > u32::MAX / 2)
+                                .then(|| ((i + 1) as u32, i64::from(d as i32) / i64::from(OPUS_RATE_PER_MS), w[1].seq, w[1].payload.len()))
+                        })
+                        .take(8)
+                        .collect(),
                     ..EchoStat::default()
                 };
                 eprintln!("[echo-bot] {} 되울림 {} — {stat:?}", st.room, st.echoes);
@@ -393,7 +411,7 @@ mod tests {
     use super::*;
 
     fn h(ts: u32) -> Heard {
-        Heard { ts, payload: Bytes::new() }
+        Heard { ts, seq: 0, payload: Bytes::new() }
     }
 
     #[test]

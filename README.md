@@ -87,6 +87,19 @@ npm run local:down
 - 마이크 · 카메라는 https 에서만 열린다 — 폰은 `local:https` 로만 된다.
 - 음성무전 · 화상회의는 방에 들어간 뒤 「초대하기」를 펴면 링크와 QR 이 있다. 다른 폰으로 QR 을 비추거나 링크를 보내면 같은 방에 든다.
 
+## 에코 품질 확인(`npm run check:echo`)
+
+로컬 한 벌(`npm run local` 또는 `local:https`)을 띄운 상태에서 돈다. 주소는 `.local/log/app.out` 에서 읽는다(다른 곳이면 `-- --app <URL>`). 판정은 듣는 브라우저 끝에서 한다.
+
+```bash
+npm run check:echo
+```
+
+- 크로뮴 가짜 마이크에 연속 음(440Hz)을 넣고 에코 방에서 1 · 3 · 8 초(`-- --lengths 1,3,8`) 누르고 말한 뒤 놓는다.
+- 페이지의 송신 · 수신 오디오에 인코딩 프레임 통과 변환(`RTCRtpScriptTransform` — 프레임은 그대로 넘기고 RTP 시각 · seq · 크기만 읽는다)을 걸어, 누르는 동안 보낸 프레임과 돌아온 되울림 프레임을 견준다.
+- 기준 — 하나라도 넘으면 종료 코드 1: 길이(RTP 시각 범위) 차 ≤ 20ms · 프레임 수 같음(처음 · 끝 잘림 없음) · 되울림 안 seq 끊김 0 · 간격 > 40ms 0 · 빈 프레임(페이로드 0 바이트) 0 · 콘솔 오류 0. 보낸 쪽에 빈틈이 있으면 재료가 틀린 것으로 실패.
+- 봇 칸은 `GET /rooms` 의 `last`(봇이 받은 · 늦게 온 · 보낸 · 막힌 것)를 곁들인다.
+
 ## 띄우기(따로따로)
 
 준비: Node 20.19 이상(Vite 8) · 형제 저장소 `oxlens-sdk-web` 을 짓고 · hub · sfud 가 떠 있을 것(맥은 `oxlens-sfu` 에서 `./target/debug/oxhubd --system system.toml --policy policy.toml`) · 에코를 쓰려면 에코 봇도.
