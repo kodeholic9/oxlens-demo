@@ -95,7 +95,7 @@ export function installTap(): void {
     return pc
   } as unknown as typeof RTCPeerConnection
   Wrapped.prototype = Orig.prototype
-  Object.defineProperty(Wrapped, 'generateCertificate', { value: Orig.generateCertificate.bind(Orig) })
+  if (typeof Orig.generateCertificate === 'function') Object.defineProperty(Wrapped, 'generateCertificate', { value: Orig.generateCertificate.bind(Orig) })
   window.RTCPeerConnection = Wrapped
 }
 

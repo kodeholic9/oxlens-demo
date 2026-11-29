@@ -168,7 +168,8 @@ export function mountDemo(id: DemoId, hooks: DemoHooks = {}): void {
 
   const enter = async (userId: string, code: string | null): Promise<void> => {
     let t = await ticket(id, userId, code)
-    if (t.diag) installTap()
+    // 진단은 데모를 막지 않는다 — 못 걸면 재지 않고 그대로 들어간다
+    if (t.diag) { try { installTap() } catch (e) { console.warn('[diag] 계측을 걸지 못함', e) } }
     const c = createClient({ base: t.base, token: t.token, statsIntervalMs: STATS_INTERVAL_MS })
     client = c
     const refresh = async (): Promise<void> => {
@@ -189,7 +190,7 @@ export function mountDemo(id: DemoId, hooks: DemoHooks = {}): void {
     }
     const r = await c.join(t.roomId, { mode: 'talk' })
     room = r
-    if (t.diag) offs.push(startDiag({ client: c, room: r, userId, demo: id }))
+    if (t.diag) { try { offs.push(startDiag({ client: c, room: r, userId, demo: id })) } catch (e) { console.warn('[diag] 계측을 시작하지 못함', e) } }
     if (invite) {
       // 주소창의 주소가 곧 초대 링크가 되게 방 코드를 싣는다
       const url = new URL(location.href)
