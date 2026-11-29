@@ -1,7 +1,7 @@
 // author: kodeholic (powered by Claude)
 // 데모 페이지 공통 틀 — 들어가기(토큰 · 방) · 방 입장 · 나가기 · 성능 계기판. 데모마다의 기능은 이 틀 위에 얹는다.
 // 토큰은 앱 서버(POST /token)가 발급하고 방 id 도 앱 서버가 짓는다 — 페이지는 API 비밀을 모른다(연:RULE-TRN-HTTP-AUTH-TWO).
-import { createClient, OxLensError, type OxLensClient, type Participant, type Room } from '@oxlens/sdk'
+import { createClient, OxLensError, type OxLensClient, type Participant, type Room, type SessionState } from '@oxlens/sdk'
 import { DEMOS, type Demo, type DemoId } from '../catalog'
 import { el, mountChrome } from '../chrome'
 import { Dash } from '../dash/dash'
@@ -10,6 +10,8 @@ const STATS_INTERVAL_MS = 1000
 const NAME_KEY = 'oxlens-demo.name'
 const CODE_KEY = (id: DemoId): string => `oxlens-demo.code.${id}`
 const USER_ID = /^[\p{L}\p{N}_-]{1,24}$/u
+const SESSION_STATE: Record<SessionState, string> = { disconnected: '연결 끊김', connecting: '연결 중', active: '연결됨', resuming: '재연결 중' }
+const MODE: Record<Participant['mode'], string> = { talk: '말하기', listen: '듣기' }
 const CODE = /^[a-z0-9-]{1,32}$/
 
 interface Ticket {
@@ -38,7 +40,7 @@ async function ticket(demo: DemoId, userId: string, code: string | null): Promis
   })
   const body: unknown = await r.json().catch(() => ({}))
   const b = (typeof body === 'object' && body !== null ? body : {}) as Record<string, unknown>
-  if (!r.ok) throw new Error(`토큰 발급 실패 — ${String(b['error'] ?? r.status)}`)
+  if (!r.ok) throw new Error(`토큰을 받지 못했습니다 — ${String(b['error'] ?? r.status)}`)
   return { token: String(b['token']), base: String(b['base']), roomId: String(b['roomId']), code: String(b['code']) }
 }
 
@@ -100,7 +102,7 @@ export function mountDemo(id: DemoId): void {
 
   const showError = (text: string | null): void => { err.hidden = text === null; err.textContent = text ?? '' }
   const drawRoster = (list: readonly Participant[], me: string): void => {
-    roster.replaceChildren(...list.map((p) => el('li', '', `${p.userId}${p.userId === me ? ' (나)' : ''} · ${p.mode}`)))
+    roster.replaceChildren(...list.map((p) => el('li', '', `${p.userId}${p.userId === me ? ' (나)' : ''} · ${MODE[p.mode]}`)))
   }
 
   const close = async (): Promise<void> => {
@@ -121,10 +123,10 @@ export function mountDemo(id: DemoId): void {
     const refresh = async (): Promise<void> => { t = await ticket(id, userId, t.code); c.setToken(t.token) }
     offs.push(dash.attach(c, STATS_INTERVAL_MS))
     offs.push(c.on('session', (s) => {
-      status.textContent = `${s.state}${s.recovering ? ' · 복구 중' : ''}${s.reason ? ` · ${s.reason.name}` : ''} · ${userId} @ ${t.roomId}`
+      status.textContent = `${SESSION_STATE[s.state]}${s.recovering ? ' · 복구 중' : ''}${s.reason ? ` · ${s.reason.name}` : ''} · ${userId} · 방 ${t.code}`
     }))
     offs.push(c.on('tokenRequired', () => { void refresh().catch((e: unknown) => showError(describe(e))) }))
-    offs.push(c.on('closed', (e) => { if (!e.retryable) showError(`연결이 닫혔다 — ${e.code} ${e.name}`) }))
+    offs.push(c.on('closed', (e) => { if (!e.retryable) showError(`연결이 끊겼습니다 — ${e.code} ${e.name}`) }))
     try {
       await c.connect()
     } catch (e) {
@@ -134,7 +136,7 @@ export function mountDemo(id: DemoId): void {
     room = r
     drawRoster(r.participants, userId)
     offs.push(r.on('participants', (list) => drawRoster(list, userId)))
-    offs.push(r.on('forced', (e) => { showError(`서버가 방에서 내보냈다 — ${e.cause}`); void close() }))
+    offs.push(r.on('forced', (e) => { showError(`방에서 퇴장되었습니다 — ${e.cause}`); void close() }))
     offs.push(dash.watchPtt(r.ptt))
   }
 
@@ -143,15 +145,15 @@ export function mountDemo(id: DemoId): void {
     showError(null)
     const userId = name.value.trim()
     const code = codeInput ? codeInput.value.trim() : null
-    if (!USER_ID.test(userId)) { showError('이름은 글자 · 숫자 · _ · - 로 24자까지'); return }
-    if (code !== null && !CODE.test(code)) { showError('방 코드는 영문 소문자 · 숫자 · - 로 32자까지'); return }
+    if (!USER_ID.test(userId)) { showError('이름은 글자 · 숫자 · _ · - 로 24자까지 쓸 수 있습니다'); return }
+    if (code !== null && !CODE.test(code)) { showError('방 코드는 영문 소문자 · 숫자 · - 로 32자까지 쓸 수 있습니다'); return }
     remember(NAME_KEY, userId)
     if (code !== null) remember(CODE_KEY(id), code)
     join.disabled = true
     form.hidden = true; live.hidden = false
     status.textContent = '들어가는 중…'
     enter(userId, code).catch(async (e: unknown) => {
-      showError(`입장 실패 — ${describe(e)}`)
+      showError(`입장하지 못했습니다 — ${describe(e)}`)
       await close()
     })
   })

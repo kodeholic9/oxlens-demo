@@ -1,10 +1,10 @@
 // author: kodeholic (powered by Claude)
-// 모든 페이지 공통 머리(상단 막대) — 이 사이트의 길 셋(홈 · 데모 · 놀이)을 하나의 표에서 그린다.
+// 모든 페이지 공통 머리(상단 막대) — 이 사이트의 길 셋(홈 · 데모 · 게임)을 하나의 표에서 그린다.
 import './style.css'
 
 const NAV: readonly { readonly href: string; readonly label: string; readonly match: (p: string) => boolean }[] = [
   { href: '/demo/', label: '데모', match: (p) => p.startsWith('/demo') },
-  { href: '/play/', label: '놀이', match: (p) => p.startsWith('/play') },
+  { href: '/play/', label: '게임', match: (p) => p.startsWith('/play') },
 ]
 
 export function mountChrome(): void {

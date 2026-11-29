@@ -1,5 +1,5 @@
 // author: kodeholic (powered by Claude)
-// 홈 — 첫 화면(에코 데모로 바로 들어가는 버튼) · 제공 기능 · 자랑거리 절 · 데모와 놀이로 가는 길.
+// 홈 — 첫 화면(에코 데모로 바로 들어가는 버튼) · 제공 기능 · 특장점 절 · 데모와 게임으로 가는 길.
 import { DEMOS, demoPath } from './catalog'
 import { el, mountChrome } from './chrome'
 

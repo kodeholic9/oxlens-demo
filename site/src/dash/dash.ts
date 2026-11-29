@@ -15,7 +15,7 @@ const KEEP_MS = WINDOW_MS + 5_000
 const GRANTS_KEPT = 5
 const OPEN_KEY = 'oxlens-demo.dash.open'
 
-const QUALITY: Record<Quality, string> = { excellent: '아주 좋음', good: '좋음', poor: '나쁨', lost: '끊김' }
+const QUALITY: Record<Quality, string> = { excellent: 'Excellent', good: 'Good', poor: 'Poor', lost: 'Lost' }
 
 interface ServerView {
   prev: ServerRaw | null
@@ -58,10 +58,10 @@ export class Dash {
     this.body.id = 'dash-body'
     const chev = el('span', 'chev')
     chev.setAttribute('aria-hidden', 'true')
-    this.bar.append(this.dot, el('span', 'dash-title', '성능'), this.line, chev)
+    this.bar.append(this.dot, el('span', 'dash-title', 'Stats'), this.line, chev)
     this.body.append(this.pttBox, this.servers, this.note)
     this.root.append(this.bar, this.body)
-    this.root.setAttribute('aria-label', '성능 계기판')
+    this.root.setAttribute('aria-label', 'Stats panel')
     parent.append(this.root)
     document.body.classList.add('has-dash')
     this.bar.addEventListener('click', () => this.setOpen(!this.open))
@@ -72,7 +72,7 @@ export class Dash {
 
   /** client 의 stats · session 사건을 받는다 — 돌려준 함수로 뗀다 */
   attach(client: OxLensClient, intervalMs: number): () => void {
-    this.note.textContent = `이 브라우저의 getStats 값(SDK diagnostics.stats) · ${intervalMs / 1000}초마다 · 그래프는 최근 ${WINDOW_MS / 1000}초`
+    this.note.textContent = `Client-side WebRTC getStats · every ${intervalMs / 1000} s · charts show the last ${WINDOW_MS / 1000} s`
     this.quality = client.session.state === 'active' ? client.session.quality : null
     const offs = [
       client.diagnostics.on('stats', (v) => this.onStats(v)),
@@ -122,7 +122,7 @@ export class Dash {
     this.open = open
     this.root.dataset['open'] = open ? 'true' : 'false'
     this.bar.setAttribute('aria-expanded', String(open))
-    this.bar.setAttribute('aria-label', open ? '성능 계기판 접기' : '성능 계기판 펴기')
+    this.bar.setAttribute('aria-label', open ? 'Collapse stats panel' : 'Expand stats panel')
     this.body.hidden = !open
     document.documentElement.classList.toggle('dash-open', open)
     writeOpen(open)
@@ -156,10 +156,10 @@ export class Dash {
     this.dot.className = `q-dot ${q ?? 'none'}`
     const g = this.grants[0]
     this.line.textContent = [
-      q ? QUALITY[q] : '연결 전',
+      q ? QUALITY[q] : 'Not connected',
       `RTT ${fmt(maxOf((s) => s.rttMs), 0, 'ms')}`,
-      `손실 ${fmt(maxOf((s) => s.lossPct), 1, '%')}`,
-      `허가 ${g ? `${fmt(g.ms, 0, 'ms')}${g.queued ? '(큐)' : ''}` : '—'}`,
+      `Loss ${fmt(maxOf((s) => s.lossPct), 1, '%')}`,
+      `PTT grant ${g ? `${fmt(g.ms, 0, 'ms')}${g.queued ? ' (queued)' : ''}` : '—'}`,
     ].join(' · ')
     if (!this.open) return
     this.renderPtt()
@@ -167,17 +167,17 @@ export class Dash {
   }
 
   private renderPtt(): void {
-    const h = el('h3', '', '누름 → 허가')
+    const h = el('h3', '', 'PTT grant latency')
     const list = el('p', 'mono')
     list.textContent = this.grants.length
-      ? this.grants.map((g) => `${g.ms.toFixed(0)}ms${g.queued ? '(큐)' : ''}`).join('  ')
-      : '발언권을 잡으면 여기 쌓인다'
+      ? this.grants.map((g) => `${g.ms.toFixed(0)} ms${g.queued ? ' (queued)' : ''}`).join('  ')
+      : 'Recorded each time a PTT press is granted the floor'
     this.pttBox.replaceChildren(h, list)
   }
 
   private renderServers(): void {
     if (!this.views.size) {
-      this.servers.replaceChildren(el('p', 'muted', '방에 들어가 연결이 서면 서버별 수치가 보인다'))
+      this.servers.replaceChildren(el('p', 'muted', 'Join a room to see per-server stats'))
       return
     }
     const now = Date.now()
@@ -186,27 +186,27 @@ export class Dash {
       const s = view.samples[view.samples.length - 1]
       if (!s) continue
       const box = el('section', 'dash-srv')
-      box.append(el('h3', '', `서버 ${server}`))
+      box.append(el('h3', '', `SFU ${server}`))
       const kv = el('dl', 'kv')
       const row = (k: string, v: string): void => { kv.append(el('dt', '', k), el('dd', 'mono', v)) }
       row('RTT', fmt(s.rttMs, 0, ' ms'))
-      row('손실', fmt(s.lossPct, 1, ' %'))
-      row('보냄', fmt(s.sendKbps, 0, ' kbps'))
-      row('받음', fmt(s.recvKbps, 0, ' kbps'))
-      row('추정 대역', fmt(s.bweKbps, 0, ' kbps'))
-      row('지터', fmt(s.jitterMs, 1, ' ms'))
-      row('지터 버퍼', fmt(s.jbMs, 0, ' ms'))
-      row('메움', fmt(s.concealPct, 1, ' %'))
-      row('fps 보냄/받음', `${fmt(s.fpsOut)} / ${fmt(s.fpsIn)}`)
-      row('시뮬캐스트 층', s.layers ?? '—')
-      row('줄 보냄/받음', `${s.pubCount} / ${s.subCount}`)
-      row('NACK 받음/보냄', `${s.nackIn} / ${s.nackOut}`)
-      row('PLI 받음/보냄', `${s.pliIn} / ${s.pliOut}`)
+      row('Packet loss', fmt(s.lossPct, 1, ' %'))
+      row('Bitrate out', fmt(s.sendKbps, 0, ' kbps'))
+      row('Bitrate in', fmt(s.recvKbps, 0, ' kbps'))
+      row('Available bandwidth', fmt(s.bweKbps, 0, ' kbps'))
+      row('Jitter', fmt(s.jitterMs, 1, ' ms'))
+      row('Jitter buffer', fmt(s.jbMs, 0, ' ms'))
+      row('Concealment', fmt(s.concealPct, 1, ' %'))
+      row('FPS out / in', `${fmt(s.fpsOut)} / ${fmt(s.fpsIn)}`)
+      row('Simulcast layers', s.layers ?? '—')
+      row('RTP streams out / in', `${s.pubCount} / ${s.subCount}`)
+      row('NACK recv / sent', `${s.nackIn} / ${s.nackOut}`)
+      row('PLI recv / sent', `${s.pliIn} / ${s.pliOut}`)
       box.append(kv)
       box.append(this.chart('RTT', 'ms', now, [{ label: 'RTT', cls: 'c1', values: view.samples.map((x) => ({ t: x.t, v: x.rttMs })) }]))
-      box.append(this.chart('송수신', 'kbps', now, [
-        { label: '보냄', cls: 'c1', values: view.samples.map((x) => ({ t: x.t, v: x.sendKbps })) },
-        { label: '받음', cls: 'c2', values: view.samples.map((x) => ({ t: x.t, v: x.recvKbps })) },
+      box.append(this.chart('Bitrate', 'kbps', now, [
+        { label: 'out', cls: 'c1', values: view.samples.map((x) => ({ t: x.t, v: x.sendKbps })) },
+        { label: 'in', cls: 'c2', values: view.samples.map((x) => ({ t: x.t, v: x.recvKbps })) },
       ]))
       boxes.push(box)
     }
@@ -219,7 +219,7 @@ export class Dash {
     const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg')
     svg.setAttribute('role', 'img')
     const top = drawChart(svg, series, now, WINDOW_MS)
-    svg.setAttribute('aria-label', `${title} 최근 ${WINDOW_MS / 1000}초 · 위끝 ${top} ${unit}`)
+    svg.setAttribute('aria-label', `${title}, last ${WINDOW_MS / 1000} s, scale ${top} ${unit}`)
     cap.append(el('span', '', title))
     for (const s of series) {
       const k = el('span', `key ${s.cls}`, s.label)

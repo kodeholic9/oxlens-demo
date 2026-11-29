@@ -1,5 +1,5 @@
 // author: kodeholic (powered by Claude)
-// 사이트에 실리는 데모 · 게임 목록의 단일 출처 — 홈 · 데모 목록 · 놀이 목록 · 데모 페이지 머리가 모두 이 표를 읽는다.
+// 사이트에 실리는 데모 · 게임 목록의 단일 출처 — 홈 · 데모 목록 · 게임 목록 · 데모 페이지 머리가 모두 이 표를 읽는다.
 
 export type DemoId = 'echo' | 'meet' | 'ptt' | 'kkt'
 
@@ -12,10 +12,10 @@ export interface Demo {
 }
 
 export const DEMOS: readonly Demo[] = [
-  { id: 'echo', title: '음성 에코', line: '누르고 말하면 내 목소리가 발언권을 잡고 되돌아온다', room: 'visitor' },
-  { id: 'ptt', title: '음성무전', line: '발언권 무전 · 전이중/반이중 전환 · 영상 켜고 끄기', room: 'shared' },
-  { id: 'meet', title: '화상회의', line: '시뮬캐스트 화상회의 · 채팅', room: 'shared' },
-  { id: 'kkt', title: '쿵쿵따', line: '끝말잇기 + 박자 — 심판은 앱 서버, AI 는 플레이어', room: 'shared' },
+  { id: 'echo', title: '음성 에코', line: 'PTT 버튼을 누르고 말하면 내 목소리가 그대로 돌아오는 혼자 해 보기', room: 'visitor' },
+  { id: 'ptt', title: '음성무전', line: 'PTT 무전 · full/half duplex 전환 · 영상 켜고 끄기', room: 'shared' },
+  { id: 'meet', title: '화상회의', line: 'simulcast 화상회의 · 채팅', room: 'shared' },
+  { id: 'kkt', title: '쿵쿵따', line: '끝말잇기 + 리듬 게임 · AI 플레이어 참가', room: 'shared' },
 ]
 
 export interface Game {
@@ -27,8 +27,8 @@ export interface Game {
 }
 
 export const GAMES: readonly Game[] = [
-  { id: 'coin', title: '동전 키우기', line: '눌러서 동전을 불린다', ready: false },
-  { id: '2048', title: '2048', line: '같은 수를 밀어 합친다', ready: false },
+  { id: 'coin', title: '동전 키우기', line: '눌러서 동전을 키우는 게임', ready: false },
+  { id: '2048', title: '2048', line: '같은 숫자를 밀어 합치는 퍼즐', ready: false },
 ]
 
 export function demoPath(id: DemoId): string {
