@@ -11,9 +11,11 @@ import { Invite } from './invite'
 import { AudioRoute } from './route'
 
 const STATS_INTERVAL_MS = 1000
-// 방문자 id — 영문 대문자 + 숫자 3자(부장님 20261129). 처음 들어올 때 무작위로 정해 브라우저에 저장하고 다음부터 같은 값을 쓴다.
-// 저장소를 못 쓰면(비공개 창 · 막힘) 그 페이지 동안만 쓰는 값으로 그대로 동작한다. 36³ = 46,656 가지라 다른 사람과 겹칠 수 있다 —
-// 같은 id 로 다른 곳에서 들어오면 서버가 앞 연결을 내보낸다(막지 않고 화면에 알린다).
+// 방문자 id — 영문 대문자 + 숫자 3자(부장님 20261129). 이름 칸에 직접 고쳐 넣을 수 있다(브라우저 여러 개 · 탭 여럿으로 시험할 때 탭마다 다른 값).
+//   · 기본값 차례: 이 탭에서 쓰던 값(sessionStorage — 탭마다 따로 · 같은 탭에서 데모를 옮겨 다녀도 유지) → 마지막으로 입장에 쓴 값(localStorage) → 무작위
+//   · 들어갈 때 쓴 값을 이 탭 값과 「마지막 값」 둘 다에 적는다 — 다음에 새로 열 때의 기본값은 마지막 값
+//   · 저장소를 못 쓰면(비공개 창 · 막힘) 그 페이지 동안만 쓰는 값으로 그대로 동작한다
+// 36³ = 46,656 가지라 다른 사람과 겹칠 수 있다 — 같은 id 로 다른 곳에서 들어오면 서버가 앞 연결을 내보낸다(막지 않고 화면에 알린다).
 const ID_KEY = 'oxlens-demo.userId'
 const ID_CHARS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789'
 const CODE_KEY = (id: DemoId): string => `oxlens-demo.code.${id}`
@@ -88,12 +90,19 @@ function newUserId(): string {
   return [...r].map((x) => ID_CHARS[x % ID_CHARS.length]).join('')
 }
 
-/** 저장된 id — 없거나 꼴이 다르면(옛 이름 등) 새로 정해 저장한다 */
+function tabGet(key: string): string | null {
+  try { return sessionStorage.getItem(key) } catch { return null }
+}
+
+function tabSet(key: string, v: string): void {
+  try { sessionStorage.setItem(key, v) } catch { /* 기억 못 해도 입력값으로 그대로 들어간다 */ }
+}
+
+/** 이름 칸 기본값 — 이 탭 값 → 마지막 입장 값 → 무작위(이 탭에만 적는다 · 「마지막 값」은 들어갈 때만 바뀐다) */
 function myUserId(): string {
-  const saved = remembered(ID_KEY)
-  if (saved && USER_ID.test(saved)) return saved
+  for (const v of [tabGet(ID_KEY), remembered(ID_KEY)]) if (v && USER_ID.test(v)) return v
   const id = newUserId()
-  remember(ID_KEY, id)
+  tabSet(ID_KEY, id)
   return id
 }
 
@@ -285,6 +294,7 @@ export function mountDemo(id: DemoId, hooks: DemoHooks): void {
     const code = codeInput ? codeInput.value.trim() : null
     if (!USER_ID.test(userId)) { showError('이름은 영문 대문자와 숫자 3자로 정합니다(예: A7K)'); return }
     if (code !== null && !CODE.test(code)) { showError('방 코드는 영문 소문자 · 숫자 · - 로 32자까지 쓸 수 있습니다'); return }
+    tabSet(ID_KEY, userId)
     remember(ID_KEY, userId)
     if (code !== null) remember(CODE_KEY(id), code)
     join.disabled = true
