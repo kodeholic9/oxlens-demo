@@ -6,6 +6,7 @@
 // 값은 SDK 공개 표면만 쓴다(client.media · LocalTrack · RemoteTrack · client.chat).
 import { OxLensError, type ChatMessage, type LocalTrack } from '@oxlens/sdk'
 import { el } from '../chrome'
+import { CameraSwitch } from './camswitch'
 import { mountDemo, type Joined } from './shell'
 import { Tiles } from './tiles'
 
@@ -117,6 +118,10 @@ function meet(j: Joined): () => void {
     draw()
   }
 
+  const camSwitch = new CameraSwitch(client, () => cam, () => draw(), fail)
+  tiles.setLocalAction(camSwitch.button)
+  offs.push(() => camSwitch.dispose())
+
   const click = (b: HTMLElement, fn: () => void): void => { b.addEventListener('click', fn); offs.push(() => b.removeEventListener('click', fn)) }
   click(micBtn, () => void toggle(mic))
   click(camBtn, () => void toggle(cam))
@@ -139,7 +144,8 @@ function meet(j: Joined): () => void {
     draw()
     try {
       cam = await client.media.enableCamera({ simulcast: true })
-      offs.push(cam.on('ended', () => { cam = null; draw() }))
+      void camSwitch.refresh()
+      offs.push(cam.on('ended', () => { cam = null; void camSwitch.refresh(); draw() }))
     } catch (e) { problems.push(deviceText('카메라', e)) }
     draw()
     if (problems.length) fail(problems.join(' '))

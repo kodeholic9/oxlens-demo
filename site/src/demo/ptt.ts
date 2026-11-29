@@ -13,6 +13,7 @@ import { noteTail } from '../diag/probe'
 import { bindHold } from './hold'
 import { TailHold } from './tail'
 import { mountDemo, Notice, type Joined } from './shell'
+import { CameraSwitch } from './camswitch'
 import { Tiles } from './tiles'
 
 type View = 'preparing' | 'idle' | 'requesting' | 'queued' | 'talking' | 'full' | 'switching' | 'blocked'
@@ -127,6 +128,10 @@ function ptt(j: Joined): () => void {
   const tail = new TailHold(() => mic?.mediaStreamTrack ?? null)
 
   const fail = (text: string | null): void => { err.hidden = text === null; err.textContent = text ?? '' }
+  // 카메라 전환(폰 전면 ↔ 후면) — 영상을 켜면 내 칸 위에 뜬다
+  const camSwitch = new CameraSwitch(client, () => cam, () => { if (cam) tiles.setLocal(cam) }, fail)
+  tiles.setLocalAction(camSwitch.button)
+  offs.push(() => camSwitch.dispose())
   const describe = (e: unknown): string => (e instanceof Notice ? e.message : e instanceof OxLensError ? e.name : String(e))
 
   const view = (): View => {
@@ -238,8 +243,9 @@ function ptt(j: Joined): () => void {
         await c.stop()
       } else {
         cam = await client.media.enableCamera({ simulcast: false })
-        offs.push(cam.on('ended', () => { cam = null; tiles.setLocal(null); draw() }))
+        offs.push(cam.on('ended', () => { cam = null; tiles.setLocal(null); void camSwitch.refresh(); draw() }))
         tiles.setLocal(cam)
+        void camSwitch.refresh()
       }
     } catch (e) {
       cam = null

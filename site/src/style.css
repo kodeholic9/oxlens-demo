@@ -319,7 +319,7 @@ a.card:hover { border-color: var(--accent); }
 .tile { position: relative; margin: 0; aspect-ratio: 3 / 4; border-radius: 12px; overflow: hidden; background: #1b1e24; min-width: 0; }
 .tiles[data-count="1"] .tile { aspect-ratio: 4 / 3; }
 .tile video { width: 100%; height: 100%; object-fit: cover; display: block; background: #000; }
-.tile.mine video { transform: scaleX(-1); }
+.tile.mine:not([data-mirror="off"]) video { transform: scaleX(-1); }
 .tile-face { position: absolute; inset: 0; display: grid; place-items: center; font-size: 2.5rem; font-weight: 700; color: #c9ced8; }
 .tile figcaption { position: absolute; left: 6px; right: 6px; bottom: 6px; display: flex; flex-wrap: wrap; gap: 4px 6px; align-items: center; font-size: 0.75rem; color: #fff; }
 .tile-name { background: rgb(0 0 0 / 0.55); border-radius: 6px; padding: 1px 6px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%; }
@@ -380,3 +380,10 @@ a.card:hover { border-color: var(--accent); }
 .caps button { padding-left: 0; padding-right: 0; }
 .caps button[aria-checked="true"] { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); color: var(--accent); font-weight: 700; }
 .vecho-help { margin: 8px 0 0; font-size: 0.8rem; }
+
+/* 카메라 전환 — 영상 위 오른쪽 위, 엄지로 누르기 쉬운 크기(44px) */
+.cam-switch { position: absolute; top: 8px; right: 8px; z-index: 2; display: inline-flex; align-items: center; gap: 6px; min-height: 44px; min-width: 44px; padding: 0 12px; border-radius: 22px; border: 0; background: rgb(0 0 0 / 0.55); color: #fff; font-size: 0.85rem; font-weight: 600; justify-content: center; }
+.cam-switch[hidden] { display: none; }
+.cam-switch:disabled { opacity: 0.5; }
+.tiles.strip .cam-switch { top: 4px; right: 4px; padding: 0; }
+.tiles.strip .cam-switch-text { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }

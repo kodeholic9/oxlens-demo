@@ -1,9 +1,10 @@
 // author: kodeholic (powered by Claude)
 // 영상 격자 — 사람마다 칸 하나(이름 · 영상 · 마이크/카메라 꺼짐 표시). 음성무전의 전이중 영상과 화상회의가 같이 쓴다.
 // 받는 영상은 RemoteTrack.attach(video) 로 붙인다 — 줄(mid)이 바뀌어 mediaStreamTrack 이 갈리면 SDK 가 다시 붙인다(SDK:RULE-PUB-DUPLEX-SWITCH 「상대가 보는 것」).
-// 내 영상은 LocalTrack.mediaStreamTrack 을 그대로 비춘다(좌우 반전 · 소리 없음).
+// 내 영상은 LocalTrack.mediaStreamTrack 을 그대로 비춘다(소리 없음). 좌우 반전은 전면(또는 방향을 모르는) 카메라일 때만 — 후면 카메라는 반전하지 않는다(업계 관례).
 import type { LocalTrack, RemoteTrack, Room } from '@oxlens/sdk'
 import { el } from '../chrome'
+import { currentFacing } from './camswitch'
 
 interface Tile {
   readonly box: HTMLElement
@@ -20,6 +21,7 @@ export class Tiles {
   private readonly tiles = new Map<string, Tile>()
   private readonly watched = new Set<string>()
   private readonly offs: (() => void)[] = []
+  private localAction: HTMLElement | null = null
 
   /** keepEmpty = 영상이 없어도 사람 칸을 둔다(화상회의) · strip = 작은 칸을 가로 한 줄로(음성무전 — PTT 버튼이 화면 밖으로 밀리지 않게) */
   constructor(private readonly me: string, private readonly opts: { keepEmpty: boolean; strip?: boolean }) {
@@ -56,9 +58,19 @@ export class Tiles {
     const want = cam ? cam.mediaStreamTrack : null
     const cur = t.video.srcObject instanceof MediaStream ? t.video.srcObject.getVideoTracks()[0] ?? null : null
     if (want !== cur) t.video.srcObject = want ? new MediaStream([want]) : null
+    t.box.dataset['mirror'] = currentFacing(want) === 'back' ? 'off' : 'on'
+    if (this.localAction && this.localAction.parentElement !== t.box) t.box.append(this.localAction)
     t.videoOff = !cam || (o.videoOff ?? false)
     t.micOff = o.micOff ?? false
     this.paint(t)
+  }
+
+  /** 내 칸 위에 얹을 조작(카메라 전환 버튼) — null 이면 뗀다 */
+  setLocalAction(node: HTMLElement | null): void {
+    if (this.localAction && this.localAction !== node) this.localAction.remove()
+    this.localAction = node
+    const t = this.tiles.get(this.me)
+    if (node && t) t.box.append(node)
   }
 
   /** 사람 칸의 마이크 꺼짐 표시(받는 소리 트랙의 muted) */

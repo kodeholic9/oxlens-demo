@@ -9,6 +9,7 @@
 // 값은 SDK 공개 표면만 쓴다.
 import { createClient, OxLensError, type LocalTrack, type OxLensClient, type RemoteTrack, type Room } from '@oxlens/sdk'
 import { el } from '../chrome'
+import { CameraSwitch } from './camswitch'
 import { mountDemo, type Joined } from './shell'
 
 const POLL_MS = 1000
@@ -84,6 +85,10 @@ function videoEcho(j: Joined): () => void {
 
   // 돌아온 쪽 — 받는 층 · 해상도 · FPS · 층 고르기
   const back = el('section', 'vecho-side back')
+  // 카메라 전환(폰 전면 ↔ 후면) — 미리보기 위. 영상 에코는 두 영상을 그대로 견주므로 전면이어도 반전하지 않는다
+  const camSwitch = new CameraSwitch(client, () => cam, () => { if (cam) mineView.video.srcObject = new MediaStream([cam.mediaStreamTrack]) }, (text) => fail(text))
+  mineView.box.append(camSwitch.button)
+  offs.push(() => camSwitch.dispose())
   const backView = videoFrame('SFU 를 거쳐 돌아온 영상')
   backView.wait.textContent = '돌아오는 영상을 기다리는 중…'
   const recv = el('dl', 'kv vecho-recv')
@@ -278,7 +283,8 @@ function videoEcho(j: Joined): () => void {
       if (closed) return
       mineView.video.srcObject = new MediaStream([cam.mediaStreamTrack])
       mineView.wait.hidden = true
-      offs.push(cam.on('ended', () => { cam = null; mineView.video.srcObject = null; mineView.wait.hidden = false; mineView.wait.textContent = '카메라가 꺼졌습니다'; draw() }))
+      void camSwitch.refresh()
+      offs.push(cam.on('ended', () => { cam = null; mineView.video.srcObject = null; mineView.wait.hidden = false; mineView.wait.textContent = '카메라가 꺼졌습니다'; void camSwitch.refresh(); draw() }))
     } catch (e) {
       mineView.wait.textContent = '카메라 없음'
       fail(deviceText(e))
