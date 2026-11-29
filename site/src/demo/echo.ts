@@ -175,7 +175,7 @@ function echo(j: Joined): () => void {
   offs.push(client.on('audioPlayback', (ok) => { sound.hidden = ok }))
   offs.push(dash.onGrant((g) => { grantV.textContent = `${g.ms.toFixed(0)} ms${g.queued ? ' (차례 기다림 포함)' : ''}` }))
 
-  ptt.enable()
+  ptt.enable(j.capture ? { capture: j.capture } : undefined)
     .then(() => { ready = true; draw() })
     .catch((e: unknown) => {
       view = 'blocked'

@@ -67,6 +67,8 @@ pub struct EchoStat {
     pub odd: Vec<(u32, i64, u16, usize)>,
     /// 송신 시계에 넘긴 프레임 간격(계획) 분포 ms — ★실제 소켓 송신 시각은 oxpeer 가 앱에 주지 않아 못 잰다
     pub plan: Option<Plan>,
+    /// 로컬 진단 — 받은 말을 남긴 Ogg 파일
+    pub ogg: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, Serialize)]
@@ -87,12 +89,29 @@ fn plan_of(packets: &[Heard]) -> Option<Plan> {
     Some(Plan { p50: at(50), p95: at(95), max: ms[ms.len() - 1], over40: ms.iter().filter(|&&x| x > 40).count() as u32 })
 }
 
+/// 받은 말 → `<폴더>/<방>-<순번>.ogg` — 진단 판에서만
+fn dump(room: &str, n: u32, packets: &[Heard]) -> Option<String> {
+    let dir = DUMP_DIR.get()?;
+    let path = dir.join(format!("{room}-{n:03}.ogg"));
+    let list: Vec<(u32, &[u8])> = packets.iter().map(|h| (h.ts, h.payload.as_ref())).collect();
+    match crate::ogg::write(&path, &list, n) {
+        Ok(()) => Some(path.display().to_string()),
+        Err(e) => {
+            eprintln!("[echo-bot] {} Ogg 못 남김 — {e}", path.display());
+            None
+        }
+    }
+}
+
 fn span_ms(first: u32, last: u32) -> u64 {
     let ticks = last.wrapping_sub(first);
     if ticks > u32::MAX / 2 { 0 } else { u64::from(ticks / OPUS_RATE_PER_MS) + FRAME.as_millis() as u64 }
 }
 
 pub type Board = Arc<Mutex<std::collections::BTreeMap<String, Status>>>;
+
+/// 로컬 진단 — 되울림마다 받은 말을 Ogg 로 남길 폴더(`--dump-dir`)
+pub static DUMP_DIR: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
 
 const OPUS_RATE_PER_MS: u32 = 48;
 const FRAME: Duration = Duration::from_millis(20);
@@ -351,6 +370,7 @@ pub async fn run(t: Ticket, live: Live, lim: Limits, board: Board) {
                         .take(8)
                         .collect(),
                     plan: plan_of(&packets),
+                    ogg: dump(&st.room, st.echoes, &packets),
                     ..EchoStat::default()
                 };
                 eprintln!("[echo-bot] {} 되울림 {} — {stat:?}", st.room, st.echoes);

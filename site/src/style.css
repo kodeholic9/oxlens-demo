@@ -354,3 +354,9 @@ a.card:hover { border-color: var(--accent); }
 @media (min-width: 640px) {
   .tiles.strip .tile, .tiles.strip[data-count="1"] .tile { flex-basis: 240px; }
 }
+
+/* 진단 손잡이(로컬 진단 판만) */
+.diag-ab { display: flex; flex-wrap: wrap; gap: 4px 16px; margin: 0; padding: 8px 12px; border: 1px dashed var(--line); border-radius: 10px; font-size: 0.85rem; color: var(--muted); }
+.diag-ab legend { padding: 0 4px; }
+.enter .diag-ab-item { display: inline-flex; align-items: center; gap: 4px; min-height: 32px; }
+.enter .diag-ab-item input { width: auto; min-height: 0; }

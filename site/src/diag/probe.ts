@@ -23,6 +23,16 @@ interface Tap {
   readonly dir: 'tx' | 'rx'
   readonly x: RTCRtpSender | RTCRtpReceiver
   readonly frames: Frame[]
+  /** 통과 변환을 걸었나 — 못 걸었으면(지원 없음 · 이미 다른 변환) frames 는 비고 getStats 만 잰다 */
+  readonly framed: boolean
+}
+
+/** 진단 손잡이(A/B) — 이 판의 조합을 기록마다 싣는다 */
+export interface Ab {
+  readonly dtx: boolean
+  readonly aec: boolean
+  readonly ns: boolean
+  readonly agc: boolean
 }
 
 type Snap = { readonly t: number; readonly v: Record<string, number> }
@@ -55,12 +65,22 @@ let worker: Worker | null = null
 let installed = false
 
 function tap(x: RTCRtpSender | RTCRtpReceiver, dir: 'tx' | 'rx'): void {
-  if (!worker || taps.some((t) => t.x === x)) return
+  if (taps.some((t) => t.x === x)) return
   // 이미 변환이 걸렸으면(다른 계측 · 시험 하네스) 건드리지 않는다 — 덮으면 그쪽 계측이 끊긴다
-  if (typeof RTCRtpScriptTransform === 'undefined' || x.transform) return
-  const t: Tap = { id: taps.length, dir, x, frames: [] }
-  taps.push(t)
-  try { x.transform = new RTCRtpScriptTransform(worker, { id: t.id }) } catch { /* 걸지 못했다 — 그 줄은 프레임 없이 getStats 만 */ }
+  let framed = false
+  if (worker && !x.transform) {
+    try { x.transform = new RTCRtpScriptTransform(worker, { id: taps.length }); framed = true } catch { /* 못 걸었다 — getStats 만 */ }
+  }
+  taps.push({ id: taps.length, dir, x, frames: [], framed })
+}
+
+/** 이 기기에서 쓸 수 있는 것 — 진단 기록 첫 줄(device)에 싣는다 */
+export function support(): Record<string, unknown> {
+  return {
+    scriptTransform: typeof RTCRtpScriptTransform !== 'undefined',
+    encodedAudioFrame: typeof RTCEncodedAudioFrame !== 'undefined',
+    legacyEncodedStreams: typeof RTCRtpSender !== 'undefined' && 'createEncodedStreams' in RTCRtpSender.prototype,
+  }
 }
 
 /**
@@ -68,10 +88,11 @@ function tap(x: RTCRtpSender | RTCRtpReceiver, dir: 'tx' | 'rx'): void {
  * 송신 변환은 트랜시버가 생기는 그 자리에서 건다(협상 뒤에 걸면 크로뮴이 송신 프레임을 넘기지 않는다 · 153 실측). 수신은 늦게 걸어도 된다.
  */
 export function installTap(): void {
-  if (installed || typeof RTCRtpScriptTransform === 'undefined') return
+  if (installed) return
   installed = true
-  worker = new Worker(URL.createObjectURL(new Blob([WORKER], { type: 'text/javascript' })))
-  worker.onmessage = (e: MessageEvent<Frame & { id: number }>) => {
+  // 통과 변환이 없는 기기(Android Chrome 141 앞 등)는 PeerConnection 만 모아 getStats 로 잰다
+  if (typeof RTCRtpScriptTransform !== 'undefined') worker = new Worker(URL.createObjectURL(new Blob([WORKER], { type: 'text/javascript' })))
+  if (worker) worker.onmessage = (e: MessageEvent<Frame & { id: number }>) => {
     const t = taps[e.data.id]
     if (!t) return
     t.frames.push({ ts: e.data.ts, seq: e.data.seq, bytes: e.data.bytes, at: e.data.at })
@@ -107,10 +128,13 @@ function audioReceivers(): Tap[] {
   return taps.filter((t) => t.dir === 'rx' && (t.x as RTCRtpReceiver).track?.kind === 'audio')
 }
 
+let missingFields: string[] | null = null
+
 async function inbound(t: Tap): Promise<Record<string, number> | null> {
   let out: Record<string, number> | null = null
   ;(await t.x.getStats()).forEach((s: Record<string, unknown>) => {
     if (s['type'] !== 'inbound-rtp' || s['kind'] !== 'audio') return
+    missingFields ??= [...FIELDS, 'jitter'].filter((f) => typeof s[f] !== 'number')
     const v: Record<string, number> = {}
     for (const f of FIELDS) v[f] = typeof s[f] === 'number' ? (s[f] as number) : 0
     v['jitter'] = typeof s['jitter'] === 'number' ? (s['jitter'] as number) : 0
@@ -198,14 +222,14 @@ function micSettings(): Record<string, unknown> | null {
   return null
 }
 
-function post(rec: Record<string, unknown>): void {
+function postRaw(rec: Record<string, unknown>): void {
   void fetch('/diag', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(rec), keepalive: true }).catch(() => undefined)
 }
 
 /** 방에 들어간 뒤 부른다 — 돌려준 함수로 멈춘다 */
-export function startDiag(o: { client: OxLensClient; room: Room; userId: string; demo: string }): () => void {
+export function startDiag(o: { client: OxLensClient; room: Room; userId: string; demo: string; ab: Ab }): () => void {
   if (!installed) return () => undefined
-  const { room, userId, demo } = o
+  const { room, userId, demo, ab } = o
   const session = `${userId}-${Date.now().toString(36)}`
   const snaps = new Map<number, Snap[]>()
   // 정리 대기 — 나갈 때 버리지 않고 곧바로 적는다
@@ -214,13 +238,20 @@ export function startDiag(o: { client: OxLensClient; room: Room; userId: string;
     const h = setTimeout(() => { pending.delete(h); fn() }, ms)
     pending.set(h, fn)
   }
-  void device().then((d) => { post({ kind: 'device', demo, room: room.id, user: userId, session, at: Date.now(), device: d }) })
+  const post = (rec: Record<string, unknown>): void => postRaw({ ...rec, ab })
+  void device().then((d) => { post({ kind: 'device', demo, room: room.id, user: userId, session, at: Date.now(), device: d, support: support() }) })
+  // 받는 오디오 getStats 에 이 기기가 안 주는 칸 — 첫 스냅에서 한 번 적는다
+  let fieldsReported = false
 
   // 100ms 마다 받는 오디오 스냅 — 구간 · 끝 자르기의 재료(최근 20초)
   const snapTick = setInterval(() => {
     for (const t of audioReceivers()) {
       void inbound(t).then((v) => {
         if (!v) return
+        if (!fieldsReported && missingFields) {
+          fieldsReported = true
+          post({ kind: 'support', demo, room: room.id, user: userId, session, at: Date.now(), missingStatsFields: missingFields, framedReceivers: taps.filter((x) => x.dir === 'rx' && x.framed).length, framedSenders: taps.filter((x) => x.dir === 'tx' && x.framed).length })
+        }
         const list = snaps.get(t.id) ?? []
         list.push({ t: now(), v })
         while (list.length > 200) list.shift()
@@ -250,8 +281,9 @@ export function startDiag(o: { client: OxLensClient; room: Room; userId: string;
       const from = txFrom
       const to = now()
       txFrom = null
-      const frames = taps.filter((t) => t.dir === 'tx').flatMap((t) => t.frames.filter((f) => f.at >= from && f.at <= to + 300))
-      lastTx = { ms: Math.round(to - from), frames: framesSummary(frames) }
+      const all = taps.filter((t) => t.dir === 'tx').flatMap((t) => t.frames.filter((f) => f.at >= from && f.at <= to + 300))
+      // 송신 변환은 인코더 출력을 다 본다 — DTX 동안의 0 바이트 프레임은 망에 나가지 않으므로 따로 센다
+      lastTx = { ms: Math.round(to - from), frames: framesSummary(all.filter((f) => f.bytes > 0)), dtxFrames: all.filter((f) => f.bytes === 0).length }
       post({ kind: 'tx', demo, room: room.id, user: userId, session, at: Date.now(), talk: lastTx, mic: micSettings() })
     }
   })

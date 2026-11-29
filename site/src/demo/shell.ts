@@ -5,7 +5,7 @@ import { createClient, OxLensError, type OxLensClient, type Participant, type Ro
 import { DEMOS, type Demo, type DemoId } from '../catalog'
 import { el, mountChrome } from '../chrome'
 import { Dash } from '../dash/dash'
-import { installTap, startDiag } from '../diag/probe'
+import { installTap, startDiag, type Ab } from '../diag/probe'
 import { Invite } from './invite'
 
 const STATS_INTERVAL_MS = 1000
@@ -38,6 +38,8 @@ export interface Joined {
   readonly dash: Dash
   /** 데모 기능을 그릴 칸(참가자 목록 위) */
   readonly slot: HTMLElement
+  /** 진단 판에서 고른 마이크 처리(AEC · NS · AGC) — 마이크를 켤 때 이대로 넘긴다 · 진단 판이 아니면 없다(SDK 기본) */
+  readonly capture?: { readonly echoCancellation: boolean; readonly noiseSuppression: boolean; readonly autoGainControl: boolean }
 }
 
 export interface DemoHooks {
@@ -123,6 +125,25 @@ export function mountDemo(id: DemoId, hooks: DemoHooks = {}): void {
     codeLabel.append(codeInput)
     form.append(codeLabel)
   }
+  // 진단 손잡이 — 로컬 진단 판(GET /diag/config 200)에서만 보인다. 계기판처럼 영문 표준어
+  const abBox = el('fieldset', 'diag-ab')
+  abBox.hidden = true
+  const abLegend = el('legend', '', 'Diagnostics (local)')
+  const AB_KEY = 'oxlens-demo.diag.ab'
+  const abSaved = ((): Partial<Ab> => { try { return JSON.parse(localStorage.getItem(AB_KEY) ?? '{}') as Partial<Ab> } catch { return {} } })()
+  const abBoxes = {} as Record<keyof Ab, HTMLInputElement>
+  abBox.append(abLegend)
+  for (const [k, text] of [['dtx', 'Opus DTX'], ['aec', 'Echo cancellation'], ['ns', 'Noise suppression'], ['agc', 'Auto gain control']] as const) {
+    const lb = el('label', 'diag-ab-item')
+    const cb = el('input')
+    cb.type = 'checkbox'; cb.name = `ab-${k}`; cb.checked = abSaved[k] ?? true
+    lb.append(cb, document.createTextNode(` ${text}`))
+    abBox.append(lb)
+    abBoxes[k] = cb
+  }
+  const readAb = (): Ab => ({ dtx: abBoxes.dtx.checked, aec: abBoxes.aec.checked, ns: abBoxes.ns.checked, agc: abBoxes.agc.checked })
+  void fetch('/diag/config').then((r) => { abBox.hidden = !r.ok }).catch(() => undefined)
+  form.append(abBox)
   const join = el('button', 'primary', '들어가기')
   join.type = 'submit'
   form.append(join)
@@ -170,7 +191,10 @@ export function mountDemo(id: DemoId, hooks: DemoHooks = {}): void {
     let t = await ticket(id, userId, code)
     // 진단은 데모를 막지 않는다 — 못 걸면 재지 않고 그대로 들어간다
     if (t.diag) { try { installTap() } catch (e) { console.warn('[diag] 계측을 걸지 못함', e) } }
-    const c = createClient({ base: t.base, token: t.token, statsIntervalMs: STATS_INTERVAL_MS })
+    const ab = t.diag ? readAb() : null
+    if (ab) { try { localStorage.setItem(AB_KEY, JSON.stringify(ab)) } catch { /* 기억 못 해도 된다 */ } }
+    // DTX 는 SDK 공개 옵션(opusFmtpDefault · 받는 쪽 선호 — SDK 정의서 오디오 인코딩)으로만 바꾼다
+    const c = createClient({ base: t.base, token: t.token, statsIntervalMs: STATS_INTERVAL_MS, ...(ab ? { opusFmtpDefault: { usedtx: ab.dtx ? 1 : 0, useinbandfec: 1 } } : {}) })
     client = c
     const refresh = async (): Promise<void> => {
       const n = await ticket(id, userId, t.code, demo.room === 'visitor')
@@ -190,7 +214,7 @@ export function mountDemo(id: DemoId, hooks: DemoHooks = {}): void {
     }
     const r = await c.join(t.roomId, { mode: 'talk' })
     room = r
-    if (t.diag) { try { offs.push(startDiag({ client: c, room: r, userId, demo: id })) } catch (e) { console.warn('[diag] 계측을 시작하지 못함', e) } }
+    if (t.diag) { try { offs.push(startDiag({ client: c, room: r, userId, demo: id, ab: ab ?? { dtx: true, aec: true, ns: true, agc: true } })) } catch (e) { console.warn('[diag] 계측을 시작하지 못함', e) } }
     if (invite) {
       // 주소창의 주소가 곧 초대 링크가 되게 방 코드를 싣는다
       const url = new URL(location.href)
@@ -202,7 +226,7 @@ export function mountDemo(id: DemoId, hooks: DemoHooks = {}): void {
     offs.push(r.on('participants', (list) => drawRoster(list, userId)))
     offs.push(r.on('forced', (e) => { showError(`방에서 퇴장되었습니다 — ${e.cause}`); void close() }))
     if (hooks.ptt !== false) offs.push(dash.watchPtt(r.ptt))
-    if (hooks.onJoined) offs.push(await hooks.onJoined({ client: c, room: r, userId, ticket: t, dash, slot }))
+    if (hooks.onJoined) offs.push(await hooks.onJoined({ client: c, room: r, userId, ticket: t, dash, slot, ...(ab ? { capture: { echoCancellation: ab.aec, noiseSuppression: ab.ns, autoGainControl: ab.agc } } : {}) }))
   }
 
   form.addEventListener('submit', (ev) => {

@@ -95,9 +95,10 @@ npm run local:down
 npm run check:echo
 ```
 
-- 크로뮴 가짜 마이크에 연속 음(440Hz)을 넣고 에코 방에서 1 · 3 · 8 초(`-- --lengths 1,3,8`) 누르고 말한 뒤 놓는다.
+- 재료 둘(`-- --material tone|speech|both`, 기본 both — 재료마다 브라우저를 따로 띄운다): 연속 음(440Hz · DTX 안 탐) 1 · 3 · 8 초(`--lengths`) · 쉼이 든 말소리(맥 `say` 한국어 · 말 사이 0.8~1.5s 쉼 · 없으면 음절 꼴 음 묶음) 3 · 8 초(`--speech-lengths`). 무전 프로필은 DTX(`usedtx=1`)라 말소리 재료가 실제 말과 같은 쉼 길을 탄다.
 - 페이지의 송신 · 수신 오디오에 인코딩 프레임 통과 변환(`RTCRtpScriptTransform` — 프레임은 그대로 넘기고 RTP 시각 · seq · 크기만 읽는다)을 걸어, 누르는 동안 보낸 프레임과 돌아온 되울림 프레임을 견준다.
-- 기준 — 하나라도 넘으면 종료 코드 1: 길이(RTP 시각 범위) 차 ≤ 20ms · 프레임 수 같음(처음 · 끝 잘림 없음) · 되울림 안 seq 끊김 0 · 간격 > 40ms 0 · 빈 프레임(페이로드 0 바이트) 0 · 콘솔 오류 0. 보낸 쪽에 빈틈이 있으면 재료가 틀린 것으로 실패.
+- 기준 — 하나라도 넘으면 종료 코드 1: 길이(RTP 시각 범위) 차 ≤ 20ms · 프레임 수 같음(처음 · 끝 잘림 없음) · 되울림 안 seq 끊김 0 · RTP 시각 역행 · 제자리 0 · 빈 프레임(페이로드 0 바이트) 0 · 쉼(seq 는 이어지고 RTP 시각만 > 40ms 뛴 곳 = DTX)은 보낸 쪽 쉼과 하나씩 맞음(수 같음 · 쉼마다 차 ≤ 20ms) · 콘솔 오류 0. 연속 음 재료인데 보낸 쪽에 쉼이 있으면 재료가 틀린 것으로 실패.
+- 보낸 쪽은 변환이 인코더 출력을 다 보므로 DTX 동안의 0 바이트 프레임(망에 안 나감)은 뺀다.
 - 봇 칸은 `GET /rooms` 의 `last`(봇이 받은 · 늦게 온 · 보낸 · 막힌 것)를 곁들인다.
 
 ## 실기 오디오 진단(로컬 판만)
@@ -113,6 +114,9 @@ npm run check:echo
 
 - 프레임은 `RTCRtpScriptTransform` 통과 변환으로 읽는다(그대로 넘긴다). 송신 변환은 트랜시버가 생길 때 걸어야 해서 SDK 가 연결하기 전에 `RTCPeerConnection` 을 감싼다(`site/src/diag/probe.ts`).
 - 봇 쪽은 `GET /rooms` 의 `last.plan`(송신 시계에 넘긴 간격의 분포)까지다 — 실제 소켓 송신 시각은 oxpeer 가 앱에 주지 않아 못 잰다.
+- 기기 지원: `device` 줄의 `support`(RTCRtpScriptTransform · 인코딩 오디오 프레임 · 옛 createEncodedStreams)와 `support` 줄의 `missingStatsFields` · 변환을 건 수. 변환이 없는 기기는 프레임 없이 getStats 만 잰다(Android Chrome 은 141 부터 변환이 있다).
+- **진단 손잡이(A/B)** — 진단 판의 입장 화면에 `Diagnostics (local)` 칸이 보인다: Opus DTX(`createClient({ opusFmtpDefault: { usedtx } })`) · Echo cancellation · Noise suppression · Auto gain control(마이크 `capture` 제약). 모두 SDK 공개 옵션이다. 고른 조합은 브라우저에 기억하고 기록마다 `ab` 로 싣는다(실제 마이크 설정은 `tx.mic` 의 getSettings).
+- **봇이 받은 말 듣기** — 봇은 `--dump-dir`(로컬 판 `.local/log/echo-ogg/`)에 되울림마다 받은 말을 Ogg Opus 로 남긴다(`<방>-<순번>.ogg` · DTX 쉼은 빈 프레임으로 메워 시간 흐름을 지킨다). 진단 판에서 `/diag/echo-ogg/` 가 최근 것부터 재생기로 보인다(폰에서도). 이 소리가 이미 나쁘면 보내는 쪽(마이크 · 브라우저 음성 처리 · 인코딩), 깨끗하면 되울림 송신 · 망 · 듣는 쪽 재생이다.
 
 ```bash
 tail -f .local/log/diag.jsonl

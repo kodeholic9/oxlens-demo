@@ -16,7 +16,7 @@ import { execFile, execFileSync } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
 import dgram from 'node:dgram'
 import { existsSync, mkdirSync, readFileSync } from 'node:fs'
-import { appendFile, readFile, stat } from 'node:fs/promises'
+import { appendFile, readdir, readFile, stat } from 'node:fs/promises'
 import { createServer, request } from 'node:http'
 import { createServer as createTlsServer } from 'node:https'
 import { connect } from 'node:net'
@@ -34,6 +34,8 @@ const ECHO_BOT = process.env.OXLENS_ECHO_BOT ?? 'http://127.0.0.1:5591'
 // 실기 진단(로컬 판만) — 켜면 토큰 응답에 diag:true 를 싣고 페이지가 보낸 오디오 계측을 POST /diag 로 받아 한 줄씩 적는다
 const DIAG_FILE = process.env.OXLENS_DEMO_DIAG_FILE ?? ''
 const DIAG_MAX = 64 * 1024
+// 에코 봇이 되울림마다 받은 말을 남긴 Ogg 폴더(봇 --dump-dir) — 진단 판에서 /diag/echo-ogg/ 로 들어 본다
+const DIAG_OGG = process.env.OXLENS_DEMO_DIAG_OGG ?? ''
 const CHAT_SEED = process.env.OXLENS_CHAT_SEED
 const CHAT_DB = process.env.OXLENS_CHAT_DB
 const CHAT = Boolean(CHAT_SEED && CHAT_DB)
@@ -209,6 +211,25 @@ async function diag(req, res) {
   res.end()
 }
 
+// 받은 말 Ogg — 빈 이름이면 최근 것부터 목록(재생기 · 파일 이름 · 크기 · 시각), 이름이면 그 파일
+async function echoOgg(res, name) {
+  if (name === '') {
+    const files = (await readdir(DIAG_OGG).catch(() => [])).filter((f) => /^[a-z0-9-]+\.ogg$/.test(f))
+    const rows = await Promise.all(files.map(async (f) => ({ f, st: await stat(join(DIAG_OGG, f)) })))
+    rows.sort((a, b) => b.st.mtimeMs - a.st.mtimeMs)
+    const esc = (x) => x.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c])
+    const items = rows.slice(0, 50).map(({ f, st }) => `<li><div>${esc(f)} · ${Math.round(st.size / 1024)} KB · ${esc(st.mtime.toLocaleString('ko-KR'))}</div><audio controls preload="none" src="${esc(f)}"></audio></li>`).join('')
+    res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' })
+    return res.end(`<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Echo bot input</title><style>body{font-family:system-ui;margin:16px}li{margin:0 0 16px}audio{width:100%}</style><h1>Echo bot input (local diagnostics)</h1><p>봇이 되울림마다 받은 말 그대로 — 최근 것부터</p><ul>${items || '<li>아직 없다</li>'}</ul>`)
+  }
+  if (!/^[a-z0-9-]+\.ogg$/.test(name)) return notFound(res)
+  try {
+    const data = await readFile(join(DIAG_OGG, name))
+    res.writeHead(200, { 'Content-Type': 'audio/ogg', 'Cache-Control': 'no-store' })
+    return res.end(data)
+  } catch { return notFound(res) }
+}
+
 function baseFor(req) {
   return HTTPS ? `https://${req.headers.host}${HUB.pathname}` : BASE
 }
@@ -335,6 +356,14 @@ async function handle(req, res) {
   if (HTTPS && url.pathname === '/ca.crt' && caCert) {
     res.writeHead(200, { 'Content-Type': 'application/x-x509-ca-cert', 'Content-Disposition': 'attachment; filename="oxlens-dev-ca.crt"' })
     return res.end(caCert)
+  }
+  if (url.pathname.startsWith('/diag/echo-ogg/')) {
+    if (!DIAG_FILE || !DIAG_OGG) return notFound(res)
+    return echoOgg(res, url.pathname.slice('/diag/echo-ogg/'.length))
+  }
+  if (url.pathname === '/diag/config') {
+    if (!DIAG_FILE) return notFound(res)
+    return json(res, 200, { enabled: true })
   }
   if (url.pathname === '/diag') {
     if (!DIAG_FILE) return notFound(res)

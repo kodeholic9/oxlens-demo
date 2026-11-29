@@ -9,8 +9,11 @@
 //!   GET  /healthz → ok
 //! 방을 나가는 때: 방문자가 나가고 `--grace` 가 지남 · 들어간 뒤 `--arrive` 안에 방문자가 안 옴 · `--max-stay` 가 참 · 접속이 닫힘.
 //!
-//!   cargo run --release -- [--listen 127.0.0.1:5591] [--max-rooms 20] [--arrive 60] [--grace 5] [--max-stay 600]
+//! `--dump-dir` (로컬 진단) — 되울림마다 봇이 받은 말을 Ogg Opus 로 `<폴더>/<방>-<순번>.ogg` 에 남긴다(사람이 들어 보고 들어온 소리부터 나쁜지 가른다).
+//!
+//!   cargo run --release -- [--listen 127.0.0.1:5591] [--max-rooms 20] [--arrive 60] [--grace 5] [--max-stay 600] [--dump-dir 폴더]
 
+mod ogg;
 mod room;
 
 use std::net::SocketAddr;
@@ -24,7 +27,7 @@ use tokio::net::{TcpListener, TcpStream};
 
 use room::{Board, Limits, Status, Ticket};
 
-const USAGE: &str = "사용: oxlens-echo-bot [--listen 127.0.0.1:5591] [--max-rooms 20] [--arrive 초] [--grace 초] [--max-stay 초]";
+const USAGE: &str = "사용: oxlens-echo-bot [--listen 127.0.0.1:5591] [--max-rooms 20] [--arrive 초] [--grace 초] [--max-stay 초] [--dump-dir 폴더]";
 const ENTER_TIMEOUT: Duration = Duration::from_secs(15);
 const HEAD_MAX: usize = 8 * 1024;
 const BODY_MAX: usize = 16 * 1024;
@@ -52,6 +55,11 @@ fn parse(argv: Vec<String>) -> Result<Args, String> {
             "--arrive" => a.lim.arrive = secs(v()?)?,
             "--grace" => a.lim.grace = secs(v()?)?,
             "--max-stay" => a.lim.max_stay = secs(v()?)?,
+            "--dump-dir" => {
+                let d = std::path::PathBuf::from(v()?);
+                std::fs::create_dir_all(&d).map_err(|e| format!("--dump-dir {}: {e}", d.display()))?;
+                let _ = room::DUMP_DIR.set(d);
+            }
             _ => return Err(format!("모르는 인자 {k}")),
         }
     }

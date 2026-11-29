@@ -133,7 +133,7 @@ function meet(j: Joined): () => void {
   void (async () => {
     const problems: string[] = []
     try {
-      mic = await client.media.enableMicrophone()
+      mic = await client.media.enableMicrophone(j.capture ? { capture: j.capture } : undefined)
       offs.push(mic.on('ended', () => { mic = null; draw() }))
     } catch (e) { problems.push(deviceText('마이크', e)) }
     draw()

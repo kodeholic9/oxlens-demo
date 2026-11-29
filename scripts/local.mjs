@@ -177,10 +177,10 @@ async function up() {
       if (Date.now() > until) throw new Error('hub 가 30s 안에 ready 가 되지 않았다 — .local/log/hub.out')
       await new Promise((r2) => setTimeout(r2, 300))
     }
-    start('echo-bot', BOT_BIN, ['--listen', `127.0.0.1:${PORT.bot}`], { cwd: BOT_DIR })
+    start('echo-bot', BOT_BIN, ['--listen', `127.0.0.1:${PORT.bot}`, '--dump-dir', join(LOCAL, 'log', 'echo-ogg')], { cwd: BOT_DIR })
     await waitPort(PORT.bot, 'echo-bot')
     start('app', process.execPath, [join(ROOT, 'server', 'server.mjs'), ...(HTTPS ? ['--https'] : [])], {
-      env: { OXLENS_BASE: base, OXLENS_ECHO_BOT: `http://127.0.0.1:${PORT.bot}`, PORT: String(PORT.app), OXLENS_DEMO_DIAG_FILE: join(LOCAL, 'log', 'diag.jsonl'), ...(CHAT ? { OXLENS_CHAT_SEED: CHAT_SEED, OXLENS_CHAT_DB: CHAT_DB } : {}) },
+      env: { OXLENS_BASE: base, OXLENS_ECHO_BOT: `http://127.0.0.1:${PORT.bot}`, PORT: String(PORT.app), OXLENS_DEMO_DIAG_FILE: join(LOCAL, 'log', 'diag.jsonl'), OXLENS_DEMO_DIAG_OGG: join(LOCAL, 'log', 'echo-ogg'), ...(CHAT ? { OXLENS_CHAT_SEED: CHAT_SEED, OXLENS_CHAT_DB: CHAT_DB } : {}) },
     })
     await waitPort(PORT.app, 'app')
   } catch (e) {

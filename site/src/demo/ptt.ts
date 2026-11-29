@@ -259,7 +259,7 @@ function ptt(j: Joined): () => void {
   offs.push(dash.onGrant((g) => { grant.hidden = false; grant.textContent = `말하기 허가까지 ${g.ms.toFixed(0)} ms${g.queued ? ' (차례 기다림 포함)' : ''}` }))
   tiles.follow(room, drawTalkers)
 
-  floor.enable()
+  floor.enable(j.capture ? { capture: j.capture } : undefined)
     .then(() => {
       mic = client.media.tracks.find((t) => t.kind === 'audio' && t.duplex === 'half') ?? null
       ready = true
