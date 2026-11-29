@@ -1,18 +1,24 @@
 // author: kodeholic (powered by Claude)
-// ⑤ 영상 에코 — 내 카메라를 simulcast 로 발행하고, 같은 페이지의 두 번째 클라이언트(수신 전용)가 SFU 에서 그 영상을 받아 바로 옆에 보인다.
+// 에코 페이지의 영상 갈래 — 「카메라 켜기」를 누르면 그때 붙는다(../demo/echo.ts). 처음 화면은 음성 에코 그대로다(부장님 20261129 「영상 에코랑 음성에코를 합칠까? 봇만 들이면 되자나」 → 「그렇게 합쳐」).
+// · 내 카메라를 simulcast 전이중으로 발행하고(음성은 PTT 반이중 그대로 — 음성무전 데모와 같은 짝), 같은 페이지의 두 번째 클라이언트(수신 전용)가 SFU 에서 그 영상을 받아 바로 옆에 보인다.
+//   자기 트랙은 구독할 수 없으므로(연:TRK.C.any.mine_other) 앱 서버가 같은 방에 `receiver-<코드>` 토큰을 하나 더 낸다. 봇은 영상을 다루지 않는다(bots/echo 는 오디오만 본다).
+// · ★수신 전용 클라이언트는 소리를 내지 않는다 — 방의 슬롯 오디오를 받으면 내 PTT 소리가 실시간으로 다시 나와 하울링 고리가 생긴다. 방 소리(room.audio)를 끄고 받는 오디오 트랙 volume 0.
+//   그 클라이언트가 받는 슬롯 오디오는 되울림의 사본이라 계기판의 말 앞뒤 손실 잼에서도 뺀다(../diag/probe.ts foreignClient).
 // · 화면 폭과 상관없이(폰 포함) 두 영상을 좌우로 같은 크기 · 같은 비율로 둔다 — 눈으로 지연 · 화질을 견주게(부장님 20261129 「좌/우로 보이게 해야 모바일에서는 비교가 가능」).
-//   칸 비율은 내 카메라 원본 비율을 따른다(세로로 든 폰이면 세로 칸 둘). 층 상태 표 · 층 고르기는 두 영상 아래.
-// · 봇 없이 한다(context 202611/20261129a §5 ⑤). 자기 트랙은 구독할 수 없으므로(연:TRK.C.any.mine_other) 앱 서버가 같은 방에 `receiver-<코드>` 토큰을 하나 더 낸다.
+//   칸 비율은 내 카메라 원본 비율을 따른다(세로로 든 폰이면 세로 칸 둘). 두 영상은 PTT 버튼 위(top), 층 상태 표 · 층 고르기는 아래(below).
 // · 받을 층은 받는 쪽이 RemoteTrack.setLayer 로 고른다 — 값은 상한이고 실제 층은 SFU 가 고른다(연:RULE-SUB-LAYER-PROC).
 //   받는 쪽 클라이언트는 adaptiveStream 을 끈다: 켜 두면 SDK 가 보기의 가시성 · 크기로 setLayer 를 대신 내서 손으로 고른 층을 덮는다(SDK 정의서 §10 attach).
 //   Auto = 상한 없음(가장 높은 층까지 · SFU 가 대역을 보고 고른다) · h / m / l = 그 층을 상한으로.
 // · 보내는 쪽 rid 별 상태는 LocalTrack.getStats() 의 outbound-rtp(active · 해상도 · FPS · qualityLimitationReason), 받는 쪽은 RemoteTrack.getStats() 의 inbound-rtp.
 //   받는 영상이 어느 rid 인지는 받는 해상도를 보내는 rid 해상도와 맞대어 정한다(서버가 rid 를 알려 주지 않는다).
+// · 약한 폰 부담 — 진단 판이면 카메라를 켠 동안 영상 진단(../diag/video.ts: 보내는 층마다 1초 fps · qualityLimitationReason)을 남긴다.
 // 값은 SDK 공개 표면만 쓴다.
 import { createClient, OxLensError, type LocalTrack, type OxLensClient, type RemoteTrack, type Room } from '@oxlens/sdk'
 import { el } from '../chrome'
 import { CameraSwitch } from './camswitch'
-import { mountDemo, type Joined } from './shell'
+import { foreignClient } from '../diag/probe'
+import { startVideoDiag } from '../diag/video'
+import type { Joined } from './shell'
 
 const POLL_MS = 1000
 const STATS_INTERVAL_MS = 1000
@@ -67,8 +73,9 @@ function videoFrame(caption: string): { box: HTMLElement; video: HTMLVideoElemen
   return { box, video, wait }
 }
 
-function videoEcho(j: Joined): () => void {
-  const { client, ticket, userId, slot, dash } = j
+/** 영상 갈래를 붙인다 — top 에 두 영상, below 에 층 표 · 층 고르기. 돌려준 함수가 카메라 · 수신 클라이언트를 다 정리한다 */
+export function videoEcho(j: Joined, place: { readonly top: HTMLElement; readonly below: HTMLElement }): () => Promise<void> {
+  const { client, ticket, userId, room, dash } = j
   const offs: (() => void)[] = []
   const err = el('p', 'error')
   err.setAttribute('role', 'alert')
@@ -118,9 +125,13 @@ function videoEcho(j: Joined): () => void {
   const note = el('p', 'muted vecho-note', '왼쪽은 내 카메라, 오른쪽은 SFU 를 거쳐 돌아온 같은 영상입니다. 좌우 반전 없이 원본 비율 그대로 보입니다.')
   const detail = el('div', 'vecho-detail')
   detail.append(got, sent)
-  const host = el('div', 'vecho-host')
-  host.append(grid, note, detail)
-  slot.append(err, host)
+  const topHost = el('div', 'vecho-host')
+  topHost.append(err, grid, note)
+  const belowHost = el('div', 'vecho-host')
+  belowHost.append(detail)
+  place.top.append(topHost)
+  place.below.append(belowHost)
+  offs.push(() => { topHost.remove(); belowHost.remove() })
 
   // 칸 비율 = 내 카메라 원본 비율(모르면 돌아온 영상 · 그것도 모르면 16:9). 두 칸이 같은 값을 쓴다
   const fitRatio = (): void => {
@@ -240,7 +251,9 @@ function videoEcho(j: Joined): () => void {
   }
 
   const takeTrack = (t: RemoteTrack): void => {
-    if (t.kind !== 'video' || t.userId !== userId || back1 === t) return
+    // 받는 오디오(방 슬롯)는 소리를 내지 않는다 — 내 말이 실시간으로 다시 나오는 하울링 고리를 끊는다
+    if (t.kind === 'audio') { t.volume = 0; return }
+    if (t.userId !== userId || back1 === t) return
     back1?.detach(backView.video)
     back1 = t
     offs.push(t.on('active', () => attachBack(t)), t.on('ended', () => {
@@ -298,7 +311,12 @@ function videoEcho(j: Joined): () => void {
     ? '카메라를 쓸 수 없습니다. 브라우저에서 이 사이트의 카메라 사용을 허용한 뒤 다시 들어와 주세요.'
     : `카메라를 켜지 못했습니다 — ${e instanceof OxLensError ? e.name : String(e)}`)
 
-  void (async () => {
+  // 이 클라이언트의 연결 · 받는 트랙은 계기판 말 앞뒤 손실 잼에서 뺀다(같은 되울림의 사본)
+  const foreignTap = foreignClient(() => rxRoom ? rxRoom.tracks.map((t) => t.mediaStreamTrack) : [])
+  offs.push(() => foreignTap.release())
+  if (ticket.diag) { try { offs.push(startVideoDiag({ client, room, userId, demo: 'echo' })) } catch (e) { console.warn('[diag] 영상 진단을 시작하지 못함', e) } }
+
+  const started = (async () => {
     try {
       cam = await client.media.enableCamera({ simulcast: true })
       if (closed) return
@@ -320,16 +338,21 @@ function videoEcho(j: Joined): () => void {
       offs.push(dash.attachPeer(c))
       offs.push(c.on('tokenRequired', () => { void j.renew().then((n) => { if (n.peer) c.setToken(n.peer.token) }).catch(() => undefined) }))
       offs.push(c.on('closed', (e) => { if (!e.retryable) fail(`돌아오는 영상의 연결이 끊겼습니다 — ${e.code} ${e.name}`) }))
-      try {
-        await c.connect()
-      } catch (e) {
-        if (!(e instanceof OxLensError && e.code === 2003)) throw e
-        const n = await j.renew()
-        if (n.peer) c.setToken(n.peer.token)
-        await c.connect()
-      }
-      if (closed) return
-      const r = await c.join(ticket.roomId, { mode: 'listen' })
+      const r = await foreignTap.claim((async () => {
+        try {
+          await c.connect()
+        } catch (e) {
+          if (!(e instanceof OxLensError && e.code === 2003)) throw e
+          const n = await j.renew()
+          if (n.peer) c.setToken(n.peer.token)
+          await c.connect()
+        }
+        if (closed) return null
+        const joined = await c.join(ticket.roomId, { mode: 'listen' })
+        joined.audio.setMuted(true)
+        return joined
+      })())
+      if (!r) return
       rxRoom = r
       if (closed) return
       r.tracks.forEach(takeTrack)
@@ -339,16 +362,21 @@ function videoEcho(j: Joined): () => void {
     }
   })()
 
-  return () => {
+  return async () => {
     closed = true
+    await started
     offs.forEach((off) => off())
+    dash.noteLayer(null)
     back1?.detach(backView.video)
     mineView.video.srcObject = null
     const c = rx
     const r = rxRoom
-    rx = null; rxRoom = null; back1 = null
-    void (r ? r.leave().catch(() => undefined) : Promise.resolve()).finally(() => void c?.close().catch(() => undefined))
+    const t = cam
+    rx = null; rxRoom = null; back1 = null; cam = null
+    // 카메라를 내리고(발행 끝) 받는 쪽은 방을 나가 닫는다 — 음성 에코는 그대로 이어진다
+    await Promise.all([
+      t ? t.stop().catch(() => undefined) : Promise.resolve(),
+      (r ? r.leave().catch(() => undefined) : Promise.resolve()).finally(() => c?.close().catch(() => undefined)),
+    ])
   }
 }
-
-mountDemo('video-echo', { onJoined: videoEcho, dash: 'video-echo' })

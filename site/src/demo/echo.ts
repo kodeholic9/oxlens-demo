@@ -1,5 +1,6 @@
 // author: kodeholic (powered by Claude)
 // ③ 음성 에코 — 누르고 말하고 놓으면, 앱 서버가 붙인 에코 봇(bots/echo)이 받아 둔 말을 발언권을 잡고 그대로 돌려준다.
+// 「카메라 켜기」를 누르면 영상 갈래(./vecho.ts)가 붙는다 — 내 카메라 · SFU 를 거쳐 돌아온 영상을 좌우로, 층 상태 표 · 층 고르기를 PTT 아래로. 처음은 카메라 권한을 묻지 않는다.
 // 화면: PTT 버튼(누르는 동안 말하기) · 지금 상태(듣는 중 · 말하는 중 · 되돌려 주는 중) · 지연 둘(context 202611/20261129a §5 ③ E-a):
 //   · 말하기 허가까지 = 계기판의 PTT grant latency 와 같은 값(Dash.onGrant)
 //   · 목소리가 돌아오기까지 = 허가를 쥔 채 손을 뗀 때부터 돌아온 소리의 첫 패킷 도착까지 — 받는 트랙 getStats 를 20ms 마다 보고, 패킷 수가 처음 는 보고의
@@ -14,6 +15,7 @@ import { measureClip } from '../dash/clip'
 import { audioFrames, framing, noteTail } from '../diag/probe'
 import { mountDemo, type Joined } from './shell'
 import { TailHold } from './tail'
+import { videoEcho } from './vecho'
 
 const RETURN_POLL_MS = 20
 const RETURN_GIVE_UP_MS = 15_000
@@ -98,7 +100,24 @@ function echo(j: Joined): () => void {
   const err = el('p', 'error')
   err.hidden = true
   box.append(state, btn, sound, figs, note, hint, err)
-  slot.append(box)
+  // 영상 갈래 — 꺼져 있으면 두 칸이 비어 음성 에코 화면 그대로다. 켜면 두 영상은 PTT 위, 층 표는 아래
+  const vTop = el('div', 'echo-video top')
+  const vBelow = el('div', 'echo-video below')
+  const camRow = el('div', 'echo-cam')
+  const camBtn = el('button', '', '카메라 켜기')
+  camBtn.type = 'button'
+  camBtn.setAttribute('aria-pressed', 'false')
+  const camNote = el('p', 'muted echo-cam-note', '켜면 내 카메라 영상이 SFU 를 거쳐 돌아오는 모습과 simulcast 층을 나란히 봅니다.')
+  camRow.append(camBtn, camNote)
+  slot.append(vTop, box, camRow, vBelow)
+  let video: (() => Promise<void>) | null = null
+  let camBusy = false
+  const drawCam = (): void => {
+    camBtn.textContent = video ? '카메라 끄기' : '카메라 켜기'
+    camBtn.setAttribute('aria-pressed', String(video !== null))
+    camBtn.disabled = camBusy
+    camNote.hidden = video !== null
+  }
 
   let view: View = 'preparing'
   let ready = false
@@ -212,6 +231,15 @@ function echo(j: Joined): () => void {
   on(btn, 'keydown', (e) => { if ((e.key === ' ' || e.key === 'Enter') && !e.repeat) { e.preventDefault(); down() } })
   on(btn, 'keyup', (e) => { if (e.key === ' ' || e.key === 'Enter') { e.preventDefault(); up() } })
   on(document, 'pointerdown', () => { void client.media.startAudio().catch(() => undefined) })
+  on(camBtn, 'click', () => {
+    if (camBusy) return
+    if (!video) { video = videoEcho(j, { top: vTop, below: vBelow }); drawCam(); return }
+    const stop = video
+    video = null
+    camBusy = true
+    drawCam()
+    void stop().finally(() => { camBusy = false; drawCam() })
+  })
 
   offs.push(ptt.on('state', (_s: PttState) => draw()))
   offs.push(ptt.on('speaker', (e) => {
@@ -247,8 +275,10 @@ function echo(j: Joined): () => void {
         : `마이크를 준비하지 못했습니다 — ${e instanceof OxLensError ? e.name : String(e)}`)
     })
   draw()
+  drawCam()
 
   return () => {
+    if (video) { void video(); video = null }
     watch++
     if (pending) clearTimeout(pending.expire)
     timers.forEach((h) => clearTimeout(h))

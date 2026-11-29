@@ -391,6 +391,12 @@ a.card:hover { border-color: var(--accent); }
   .vecho-frame .cam-switch { top: 4px; right: 4px; padding: 0; }
   .vecho-frame .cam-switch-text { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 }
+/* 에코의 영상 갈래 자리(카메라를 켜야 찬다 · 두 영상은 PTT 위 · 층 표는 아래) · 카메라 켜기 줄 · 계기판 말 표 밑 영상 그래프 제목 */
+.echo-video:empty { display: none; }
+.echo-video.top { margin: 16px 0 0; }
+.echo-cam { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin: 0 0 16px; }
+.echo-cam-note { margin: 0; flex: 1 1 200px; font-size: 0.85rem; }
+.dash-graph .video-cap { margin: 12px 0 4px; font-size: 0.8rem; color: var(--muted); }
 /* 좌우 반전하지 않는다 — 두 영상을 그대로 견주고, 화면에 비친 글자 · 시계가 읽히게 */
 .vecho-frame video { width: 100%; height: 100%; object-fit: contain; display: block; }
 .vecho-wait { position: absolute; inset: 0; display: grid; place-items: center; padding: 8px; text-align: center; color: #c9ced8; font-size: 0.85rem; }

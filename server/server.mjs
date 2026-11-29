@@ -46,21 +46,23 @@ const HUB = new URL(BASE)
 const HUB_PATH = HUB.pathname.replace(/\/+$/, '')
 const CERTS = join(HERE, '.certs')
 
-const DEMOS = new Set(['echo', 'video-echo', 'meet', 'ptt', 'kkt'])
-const PER_VISITOR = new Set(['echo', 'video-echo'])
-// 방문자 id — 영문 대문자 + 숫자 3자(페이지가 정해 브라우저에 저장 · site/src/demo/shell.ts). 봇(echo-bot-*) · 영상 에코 수신(receiver-*) id 는 여기서 짓고 이 검사를 거치지 않는다
+const DEMOS = new Set(['echo', 'meet', 'ptt', 'kkt'])
+const PER_VISITOR = new Set(['echo'])
+// 방문자 id — 영문 대문자 + 숫자 3자(페이지가 정해 브라우저에 저장 · site/src/demo/shell.ts). 봇(echo-bot-*) · 에코 영상 수신(receiver-*) id 는 여기서 짓고 이 검사를 거치지 않는다
 const USER_ID = /^[A-Z0-9]{3}$/
 const CODE = /^[a-z0-9-]{1,32}$/
 const BOT_PREFIX = 'echo-bot-'
 const BOT_DEMOS = new Set(['ptt'])
-// 영상 에코의 수신 전용 참가자 — 같은 페이지가 두 번째 클라이언트로 든다(자기 트랙은 구독할 수 없다 · 연:TRK.C.any.mine_other). 방문자가 이 이름을 못 쓰게 막는다
+// 에코의 수신 전용 참가자 — 카메라를 켜면 같은 페이지가 두 번째 클라이언트로 든다(자기 트랙은 구독할 수 없다 · 연:TRK.C.any.mine_other). 방문자가 이 이름을 못 쓰게 막는다
 const RECEIVER_PREFIX = 'receiver-'
 // 방 수명(연:ROOM.op.ROOM_CREATE `unused_ttl_secs` · `departure_ttl_secs`) — 안 주면 서버 정책값(상용 기본 = 영구)이다.
 // 에코 방은 방문자 하나 + 봇 하나라 다 나가면 바로 거둔다. 봇이 먼저 들어가므로 unused 는 봇이 못 들어간 때의 몫이다.
 // 나눠 드는 방(음성무전 · 화상회의)은 초대받은 사람이 들어올 틈을 둔다 — 아무도 안 오면 120s, 다 나가면 30s 뒤 거둔다.
 const SHARED_TTL = { unused_ttl_secs: 120, departure_ttl_secs: 30 }
 const VISITOR_TTL = { unused_ttl_secs: 30, departure_ttl_secs: 5 }
-const ROOM_TTL = { echo: VISITOR_TTL, 'video-echo': VISITOR_TTL, ptt: SHARED_TTL, meet: SHARED_TTL, kkt: SHARED_TTL }
+const ROOM_TTL = { echo: VISITOR_TTL, ptt: SHARED_TTL, meet: SHARED_TTL, kkt: SHARED_TTL }
+// 옛 주소 — 영상 에코는 에코(음성 · 영상)로 합쳤다(20261129)
+const MOVED = { '/demo/video-echo': '/demo/echo/', '/demo/video-echo/': '/demo/echo/', '/demo/video-echo/index.html': '/demo/echo/' }
 
 const MIME = {
   '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8',
@@ -188,9 +190,9 @@ async function issue(req, res) {
   // 토큰 재발급(tokenRequired)은 같은 방 코드로 다시 부른다 — 방 · 봇은 그대로 두고 토큰만 낸다
   const refresh = perVisitor && typeof body.code === 'string' && CODE.test(body.code) && body.refresh === true
   try {
-    // 영상 에코는 같은 방에 수신 전용 참가자 토큰을 하나 더 낸다(재발급 때도 둘 다)
+    // 에코는 같은 방에 수신 전용 참가자 토큰을 하나 더 낸다(카메라를 켜면 쓴다 · 재발급 때도 둘 다)
     const peerFor = async (c) => {
-      if (demo !== 'video-echo') return {}
+      if (demo !== 'echo') return {}
       const peerId = `${RECEIVER_PREFIX}${c}`
       return { peer: { userId: peerId, token: await tokenFor(peerId) } }
     }
@@ -399,6 +401,7 @@ async function handle(req, res) {
     return summon(req, res)
   }
   if (req.method !== 'GET' && req.method !== 'HEAD') { res.writeHead(405); return res.end() }
+  if (Object.hasOwn(MOVED, url.pathname)) { res.writeHead(301, { Location: `${MOVED[url.pathname]}${url.search}` }); return res.end() }
   return serveStatic(res, url.pathname)
 }
 

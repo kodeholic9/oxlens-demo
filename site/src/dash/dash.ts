@@ -7,8 +7,10 @@
 // 꼴(부장님 20261129 「계기판이 화면을 많이 차지해서 동작하면서 보기 어려움」):
 //   · 상태 띠 — 데모 칸 맨 위에 붙어 있는 한 줄(sticky). 그 데모의 핵심 판정 셋만. 흐름 안에 자리를 차지하므로 버튼 · 영상 · 입력칸을 덮지 않는다
 //   · 상세 — 띠를 누르면 펴진다. 좁은 화면은 페이지 아래로 흘러가는 절, 넓은 화면은 오른쪽 칸(덮지 않고 본문이 비켜선다)
-//   · 그래프 — 데모마다 뜻 있는 것만(에코 = 말할 때마다 한 줄 · 무전 = 누를 때마다 접근 시간 막대 · 회의 · 영상 에코 = 받는 해상도 · FPS 시간축)
-// 영상 에코는 클라이언트가 둘이다(보내는 쪽 = 틀의 client · 받는 쪽 = attachPeer). 판정은 받는 쪽 끝에서 — 받는 쪽 inbound 와 보내는 쪽 remote-inbound 중 나쁜 쪽.
+//   · 그래프 — 데모마다 뜻 있는 것만(에코 = 말할 때마다 한 줄 · 무전 = 누를 때마다 접근 시간 막대 · 회의 = 받는 해상도 · FPS 시간축)
+// 에코에서 카메라를 켜면(영상 갈래 · demo/vecho.ts) 클라이언트가 둘이다(보내는 쪽 = 틀의 client · 받는 쪽 = attachPeer). 영상 판정은 받는 쪽 끝에서 — 받는 쪽 inbound 와 보내는 쪽 remote-inbound 중 나쁜 쪽.
+//   받는 쪽 클라이언트도 방의 슬롯 오디오를 받지만(소리는 내지 않는다) 같은 되울림의 사본이라 음성 손실은 틀의 client 칸만 센다.
+//   띠는 핵심 셋 — 카메라가 꺼져 있으면 Access · Clipping · Loss, 켜면 Clipping · Voice loss · Video loss(Access · 받는 해상도 · 층은 상세에)
 import type { OxLensClient, Ptt, PttState, Quality } from '@oxlens/sdk'
 import { el } from '../chrome'
 import { drawBars, drawChart } from './chart'
@@ -16,7 +18,7 @@ import type { Clip } from './clip'
 import { ACCESS, CLIPPING, LATE_ENTRY, MARK_SIGN, MARK_TEXT, P95_MIN_SAMPLES, VIDEO_LOSS, VOICE_LOSS, p95, type Mark, type Standard } from './standards'
 import { derive, parseStats, type Sample, type ServerRaw } from './stats'
 
-export type DashKind = 'echo' | 'ptt' | 'meet' | 'video-echo'
+export type DashKind = 'echo' | 'ptt' | 'meet'
 
 const WINDOW_MS = 60_000
 const KEEP_MS = WINDOW_MS + 5_000
@@ -170,7 +172,7 @@ export class Dash {
     return () => { offs.forEach((off) => off()); if (this.client === client) this.client = null }
   }
 
-  /** 같은 페이지의 두 번째 클라이언트(영상 에코의 받는 쪽) — 받는 지표만 더한다 · 품질 등급 · 보내는 쪽 손실은 틀의 client 것 */
+  /** 같은 페이지의 두 번째 클라이언트(에코 영상 갈래의 받는 쪽) — 받는 영상 지표만 더한다 · 품질 등급 · 보내는 쪽 손실 · 음성 손실은 틀의 client 것 */
   attachPeer(client: OxLensClient): () => void {
     const off = client.diagnostics.on('stats', (v) => this.onStats(v, PEER))
     return () => {
@@ -300,21 +302,33 @@ export class Dash {
     return [...this.views.values()].flatMap((v) => (v.samples.length ? [v.samples[v.samples.length - 1] as Sample] : []))
   }
 
+  /** 틀의 client 칸만(받는 쪽 클라이언트 칸 빼고) — 음성 손실은 여기서 센다 */
+  private latestOwn(): Sample[] {
+    return [...this.views.entries()].flatMap(([k, v]) => (!k.startsWith(PEER) && v.samples.length ? [v.samples[v.samples.length - 1] as Sample] : []))
+  }
+
+  /** 받거나 보내는 영상이 있나 — 에코는 카메라를 켰을 때만 영상 칸을 더한다 */
+  private hasVideo(): boolean {
+    return this.latest().reduce((a, s) => a + s.videoRecv, 0) + this.up.videoSent > 0
+  }
+
   private items(): Item[] {
     const last = this.latest()
     const sum = (pick: (s: Sample) => number): number => last.reduce((a, s) => a + pick(s), 0)
     const maxOf = (pick: (s: Sample) => number | null): number | null =>
       last.reduce<number | null>((m, s) => { const v = pick(s); return v === null ? m : Math.max(m ?? v, v) }, null)
     const access = (): Item => percentileItem(ACCESS, 'Access', this.grants.filter((g) => !g.queued).map((g) => g.ms), 'ms', '버튼을 누를 때마다 잽니다.')
+    const own = this.latestOwn()
+    const ownSum = (pick: (s: Sample) => number): number => own.reduce((a, s) => a + pick(s), 0)
     const voice = (): Item => lossItem(VOICE_LOSS, 'Loss', {
-      down: sum((s) => s.audioLost), downN: sum((s) => s.audioLost + s.audioRecv), up: this.up.audioLost, upN: this.up.audioSent,
+      down: ownSum((s) => s.audioLost), downN: ownSum((s) => s.audioLost + s.audioRecv), up: this.up.audioLost, upN: this.up.audioSent,
     })
     const video = (): Item => lossItem(VIDEO_LOSS, 'Video loss', {
       down: sum((s) => s.videoLost), downN: sum((s) => s.videoLost + s.videoRecv), up: this.up.videoLost, upN: this.up.videoSent,
     })
-    const hasVideo = sum((s) => s.videoRecv) + this.up.videoSent > 0
+    const hasVideo = this.hasVideo()
 
-    if (this.kind === 'echo') return [access(), this.clipItem(), voice()]
+    if (this.kind === 'echo' && !hasVideo) return [access(), this.clipItem(), voice()]
     if (this.kind === 'ptt') {
       const late = percentileItem(LATE_ENTRY, 'Late entry', this.late, 'ms', '다른 사람이 말하는 중에 들어올 때만 잽니다(들어가기 요청부터 그 말의 첫 소리까지).')
       return [access(), late, voice(), ...(hasVideo ? [video()] : [])]
@@ -326,10 +340,10 @@ export class Dash {
     const received: Item = { label: 'Received video', short: 'Video', std: null, mark: 'none', value: h !== null ? `${fmt(w)}×${fmt(h)} · ${fmt(fps)} fps` : '—', shortValue: h !== null ? `${h}p ${fmt(fps)}fps` : '—' }
     const sent: Item = { label: 'Simulcast layers (sent)', short: 'Layers', std: null, mark: 'none', value: layers ?? '—', shortValue: layers ?? '—' }
     const freezes: Item = { label: 'Freezes (received video)', short: 'Freezes', std: null, mark: 'none', value: String(sum((s) => s.freezes)), shortValue: String(sum((s) => s.freezes)) }
-    if (this.kind === 'video-echo') {
+    if (this.kind === 'echo') {
       const rl = this.recvLayer
       return [
-        video(), received,
+        this.clipItem(), { ...voice(), short: 'Voice loss' }, video(), access(), received,
         { label: 'Received simulcast layer', short: 'Layer', std: null, mark: 'none', value: rl ?? '—', shortValue: rl ?? '—' },
         sent, freezes,
       ]
@@ -396,13 +410,13 @@ export class Dash {
   }
 
   private renderGraph(): void {
-    if (this.kind === 'echo') return this.turnTable()
+    if (this.kind === 'echo') return this.graph.replaceChildren(...this.turnTable(), ...(this.hasVideo() ? this.videoTimeline(false) : []))
     if (this.kind === 'ptt') return this.accessBars()
-    return this.videoTimeline()
+    this.graph.replaceChildren(...this.videoTimeline())
   }
 
   /** 에코 — 말할 때마다 한 줄(최근이 위) */
-  private turnTable(): void {
+  private turnTable(): HTMLElement[] {
     const cap = el('figcaption', '', 'Each turn — length · start / end loss · access time')
     const table = el('table', 'turns mono')
     const head = el('tr')
@@ -424,7 +438,7 @@ export class Dash {
       tr.append(td)
       table.append(tr)
     }
-    this.graph.replaceChildren(cap, table)
+    return [cap, table]
   }
 
   /** 무전 — 누를 때마다 접근 시간 막대 · 300 ms 기준선 */
@@ -439,10 +453,10 @@ export class Dash {
     this.graph.replaceChildren(cap, svg)
   }
 
-  /** 회의 — 받는 영상 높이(px) · FPS, 해상도가 바뀐 때 세로 표시(받는 simulcast 층이 바뀐 때) */
-  private videoTimeline(): void {
+  /** 회의 · 에코 영상 — 받는 영상 높이(px) · FPS, 해상도가 바뀐 때 세로 표시(받는 simulcast 층이 바뀐 때) */
+  private videoTimeline(captioned = true): HTMLElement[] {
     const now = Date.now()
-    // 받는 영상이 든 칸(영상 에코는 받는 쪽 클라이언트의 칸) — 없으면 첫 칸
+    // 받는 영상이 든 칸(에코는 받는 쪽 클라이언트의 칸) — 없으면 첫 칸
     const all = [...this.views.values()]
     const view = all.find((x) => x.samples.some((s) => s.recvH !== null)) ?? all[0]
     const samples = view?.samples ?? []
@@ -463,10 +477,11 @@ export class Dash {
       f.append(cap, svg)
       return f
     }
-    const cap = el('figcaption', '', `Received video, last ${WINDOW_MS / 1000} s — marks show resolution (layer) changes: ${changes.length}`)
-    this.graph.replaceChildren(cap,
+    // 에코에서는 말 표 밑에 붙는다 — 한 figure 에 figcaption 은 하나라 그때는 문단으로
+    const cap = el(captioned ? 'figcaption' : 'p', 'video-cap', `Received video, last ${WINDOW_MS / 1000} s — marks show resolution (layer) changes: ${changes.length}`)
+    return [cap,
       fig('Received height', 'px', samples.map((s) => ({ t: s.t, v: s.recvH })), changes),
-      fig('FPS in', 'fps', samples.map((s) => ({ t: s.t, v: s.fpsIn })), changes))
+      fig('FPS in', 'fps', samples.map((s) => ({ t: s.t, v: s.fpsIn })), changes)]
   }
 
   /** 기준 없는 지표 — 값만 */
@@ -484,7 +499,7 @@ export class Dash {
       ['Concealment', fmt(maxOf((s) => s.concealPct), 1, ' %')],
       ['Bitrate out / in', `${fmt(sumOf((s) => s.sendKbps), 0)} / ${fmt(sumOf((s) => s.recvKbps), 0)} kbps`],
     ]
-    if (this.kind !== 'echo') rows.push(['FPS out / in', `${fmt(maxOf((s) => s.fpsOut))} / ${fmt(maxOf((s) => s.fpsIn))}`])
+    if (this.kind !== 'echo' || this.hasVideo()) rows.push(['FPS out / in', `${fmt(maxOf((s) => s.fpsOut))} / ${fmt(maxOf((s) => s.fpsIn))}`])
     this.other.replaceChildren(...rows.flatMap(([k, v]) => [el('dt', '', k), el('dd', 'mono', v)]))
   }
 }
