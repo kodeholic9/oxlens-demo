@@ -61,7 +61,9 @@ Visitors are mostly on phones. The site is a live demo: every page except the ho
 
 **Numbers** — one line only: "Coming after Raspberry Pi 4 re-measurement." Leave room for a future metrics band (e.g. PTT access time p95 vs the 3GPP 300 ms target), but show no numbers now.
 
-**Footer** — OxLENS · Server and oxpeer AGPL-3.0-only · Web SDK Apache-2.0 · GitHub.
+**Contact** — a "Contact" link in the top bar of every page, and a short Contact section above the footer: one line (e.g. "Questions, pilots or partnerships — get in touch.") and the address `kodeholic99@gmail.com` (mailto, also shown as text). No form, no other channels.
+
+**Footer** — OxLENS · Server and oxpeer AGPL-3.0-only · Web SDK Apache-2.0 · GitHub · Contact.
 
 ## 5. Hard constraints
 
