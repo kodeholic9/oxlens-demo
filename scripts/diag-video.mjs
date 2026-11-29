@@ -101,6 +101,20 @@ for (const [room, list] of rooms) {
   console.log(`\n## ${room} · 영상 코덱 ${codec} · ${t0.toTimeString().slice(0, 8)}~${t1.toTimeString().slice(0, 8)} · 줄 ${list.length}`)
   const qpScale = codec === 'VP8' ? '0~127' : '0~51'
 
+  // 그리기 비용 — 단말 × 흐린 바탕 켬/끔(주소 ?blur=0) · 흐린 바탕 A/B 재료
+  const paint = new Map()
+  for (const r of list) if (r.paint) {
+    const k = `${r.user}|${r.paint.blur ? 'on' : 'off'}`
+    if (!paint.has(k)) paint.set(k, { user: r.user, dev: dev(r.ua), blur: r.paint.blur, rows: [] })
+    paint.get(k).rows.push(r.paint)
+  }
+  if (paint.size) {
+    console.log('\n그리기 비용(흐린 바탕 A/B — 5초 줄마다)')
+    table(['단말', '흐린 바탕', '줄', '흐린 칸', '페이지 fps', '50ms 넘은 프레임(5초당)', '버린 영상 프레임(5초당)'],
+      [...paint.values()].sort((a, b) => (a.user + a.blur).localeCompare(b.user + b.blur)).map((g) => [`${g.user} ${g.dev}`, g.blur ? '켬' : '끔(?blur=0)', String(g.rows.length),
+        f(med(g.rows.map((x) => x.blurTiles))), f(med(g.rows.map((x) => x.rafFps)), 1), f(med(g.rows.map((x) => x.longFrames))), f(med(g.rows.map((x) => x.droppedFrames)))]))
+  }
+
   // 보내는 쪽 — 단말 × 층
   const tx = new Map()
   for (const r of list) for (const x of r.tx ?? []) {

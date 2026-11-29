@@ -71,7 +71,7 @@ export function rendered(v: HTMLVideoElement): Record<string, unknown> | null {
 
 function elementOf(track: MediaStreamTrack | null): HTMLVideoElement | null {
   if (!track) return null
-  for (const v of document.querySelectorAll('video')) {
+  for (const v of document.querySelectorAll<HTMLVideoElement>('video:not(.tile-bg)')) {
     const so = v.srcObject
     if (so instanceof MediaStream && so.getTracks().includes(track)) return v
   }
@@ -87,6 +87,33 @@ export function startVideoDiag(o: { client: OxLensClient; room: Room; userId: st
   const { client, room, userId, demo } = o
   const prev = new Map<string, Row>()
   let prevAt = performance.now()
+  // 그리기 비용 — 흐린 바탕(.tile-bg · ?blur=0 이면 없음)의 A/B 재료: 페이지 rAF 간격(fps · 50ms 넘은 프레임) · video 요소가 버린 프레임 · 흐린 바탕 칸 수
+  let rafN = 0
+  let rafLong = 0
+  let rafLast = performance.now()
+  let rafId = 0
+  const raf = (t: number): void => { const gap = t - rafLast; rafLast = t; rafN++; if (gap > 50) rafLong++; rafId = requestAnimationFrame(raf) }
+  rafId = requestAnimationFrame(raf)
+  let droppedPrev = new Map<HTMLVideoElement, number>()
+  const paintCost = (dt: number): Row => {
+    const now = new Map<HTMLVideoElement, number>()
+    let dropped = 0
+    for (const v of document.querySelectorAll<HTMLVideoElement>('.tile video:not(.tile-bg)')) {
+      const q = v.getVideoPlaybackQuality?.()
+      if (!q) continue
+      now.set(v, q.droppedVideoFrames)
+      const p = droppedPrev.get(v)
+      if (p !== undefined && q.droppedVideoFrames >= p) dropped += q.droppedVideoFrames - p
+    }
+    droppedPrev = now
+    const out = {
+      blur: !/[?&]blur=0\b/.test(location.search), blurTiles: document.querySelectorAll('.tile[data-fill="blur"]').length,
+      rafFps: dt > 0 ? r1(rafN / dt) : null, longFrames: rafLong, droppedFrames: dropped,
+    }
+    rafN = 0
+    rafLong = 0
+    return out
+  }
   // 초 단위 — 5초 기록과 따로 앞 표본을 든다
   const prevSec = new Map<string, Row>()
   let secAt = performance.now()
@@ -186,12 +213,13 @@ export function startVideoDiag(o: { client: OxLensClient; room: Room; userId: st
           })
         }
       }
-      if (tx.length || rx.length) postRaw({ kind: 'video', demo, room: room.id, roomCodec: room.mediaCodecs.video ?? null, user: userId, ua: navigator.userAgent, at: Date.now(), viewport: `${innerWidth}x${innerHeight}`, tx, rx })
+      const paint = paintCost(dt)
+      if (tx.length || rx.length) postRaw({ kind: 'video', demo, room: room.id, roomCodec: room.mediaCodecs.video ?? null, user: userId, ua: navigator.userAgent, at: Date.now(), viewport: `${innerWidth}x${innerHeight}`, paint, tx, rx })
       if (secs.length) {
         postRaw({ kind: 'video-sec', demo, room: room.id, roomCodec: room.mediaCodecs.video ?? null, user: userId, ua: navigator.userAgent, secs })
         secs = []
       }
     })()
   }, EVERY_MS)
-  return () => { clearInterval(timer); clearInterval(secTimer) }
+  return () => { clearInterval(timer); clearInterval(secTimer); cancelAnimationFrame(rafId) }
 }

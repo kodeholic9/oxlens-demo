@@ -3,14 +3,14 @@
 //   npm run check:tiles                       떠 있는 판의 주소(.local/log/app.out)로
 //   npm run check:tiles -- --app <URL> [--headed]
 // 왜 있나(20261129 실기 결함 둘):
-//   · 세로 원본(폰)을 가로 칸에 잘라 채워 가운데 4 할만 확대돼 보였다 → 칸 모양 = 원본 모양 · 잘림 없음
+//   · 세로 원본(폰)을 가로 칸에 잘라 채워 가운데 4 할만 확대돼 보였다 → 잘림 없음(contain) · 칸 모양은 원본과 무관하게 한 가지(원본 모양 칸은 격자가 길쭉해 어색했다) · 남는 곳은 흐린 바탕
 //   · 늦게 든 폰에서 화면 밖 칸이 「카메라 꺼짐」으로 굳었다 — adaptiveStream 이 안 보이는 칸을 paused 로 요청 → 서버가 줄을 내림 → SDK 가 핸들을 끝냄 →
 //     다시 받자고 할 쪽이 없었다. 칸이 다 보이는 형상만 돌던 확인은 이 길을 한 번도 안 탔다 → 칸 일부가 화면 밖 · 늦게 듦을 늘 돈다
 // 형상(보내는 쪽 영상은 캔버스 세로 720x1280 — getUserMedia 의 영상만 바꾼다 · 소리는 크로뮴 가짜 장치):
 //   ① 화상회의 375x600 · 둘(세로 원본)이 먼저 · 셋째가 늦게 든다 → 셋째 화면에서 화면 밖 칸은 「영상 불러오는 중」(카메라 꺼짐 아님 · 칸 크기 그대로) →
 //      스크롤해 보이면 영상이 다시 돈다(videoWidth > 0 · 프레임이 는다) → 맨 위로 갔다가 다시 내려와도 돈다
 //   ② 대조군 — 같은 형상을 375x1400(칸이 다 보임)으로: 처음부터 다 돈다
-//   ③ 세로 원본 칸 — 칸 모양이 세로(높이 > 너비) · 보이는 몫 1(object-fit contain)
+//   ③ 칸 모양 한 가지(375 폭은 3:4 — 모든 칸 같은 크기) · 세로 원본 보이는 몫 1(contain) · 원본과 칸 모양이 다르면 흐린 바탕(data-fill=blur)
 //   ④ 상대가 카메라를 끄면(muted) 「카메라 꺼짐」 · 다시 켜면 돈다 — 「카메라 꺼짐」은 이때만. 끄고 켜는 사이 그 칸이 화면 밖으로 밀려 쉬었다 와도(끝난 핸들에 오는 muted) 돈다
 //   ⑤ 음성무전 영상 줄 — 둘이 영상을 켜고 셋째가 든 뒤 줄을 화면 밖으로 밀었다가 돌아오면 다시 돈다
 //   ⑥ 콘솔 오류 0 · 가로 넘침 0
@@ -102,7 +102,7 @@ function tile(u, who) {
   return u.page.evaluate((w) => {
     const t = document.querySelector(`.tile[data-user="${w}"]`)
     if (!t) return null
-    const v = t.querySelector('video')
+    const v = t.querySelector('video:not(.tile-bg)')
     const r = t.getBoundingClientRect()
     const q = v?.getVideoPlaybackQuality?.()
     let luma = null
@@ -166,12 +166,16 @@ const fmt = (t) => (t ? `${t.state}${t.note ? `(${t.note})` : ''}${t.badge ? `[$
   ok('meet 늦게 듦: 밖으로 갔다 다시 와도 돈다', !!again, fmt(again ?? (await tile(c, subj))))
   const shape = await tile(c, subj)
   const visible = await c.page.evaluate((w) => {
-    const v = document.querySelector(`.tile[data-user="${w}"] video`)
+    const v = document.querySelector(`.tile[data-user="${w}"] video:not(.tile-bg)`)
     const r = v.getBoundingClientRect()
     const s = getComputedStyle(v).objectFit === 'cover' ? Math.max(r.width / v.videoWidth, r.height / v.videoHeight) : Math.min(r.width / v.videoWidth, r.height / v.videoHeight)
     return Math.round(Math.min(1, r.width / (v.videoWidth * s)) * Math.min(1, r.height / (v.videoHeight * s)) * 100) / 100
   }, subj)
-  ok('meet 세로 원본: 칸이 세로 · 잘림 없음', !!shape && shape.boxH > shape.boxW && visible === 1, `${fmt(shape)} · ${shape?.fit} · 보이는 몫 ${visible}`)
+  const boxes = await c.page.evaluate(() => [...document.querySelectorAll('.tile')].map((t) => { const r = t.getBoundingClientRect(); return { w: Math.round(r.width), h: Math.round(r.height), fill: t.dataset.fill ?? '' } }))
+  const oneShape = boxes.length >= 3 && boxes.every((b) => b.w === boxes[0].w && b.h === boxes[0].h) && Math.abs(boxes[0].w / boxes[0].h - 3 / 4) < 0.02
+  ok('meet 칸 모양 한 가지(375 = 3:4)', oneShape, boxes.map((b) => `${b.w}x${b.h}`).join(' '))
+  const bgFill = await c.page.evaluate((w) => document.querySelector(`.tile[data-user="${w}"]`)?.dataset.fill ?? '', subj)
+  ok('meet 세로 원본: 잘림 없음 · 흐린 바탕', !!shape && visible === 1 && shape.fit === 'contain' && bgFill === 'blur', `${fmt(shape)} · ${shape?.fit} · 보이는 몫 ${visible} · 바탕 ${bgFill || '없음'}`)
   await a.page.click('.meet-tools button:has-text("카메라 끄기")')
   const muted = await until(async () => { const t = await tile(c, A); return t?.state === 'off' && t.badge.includes('카메라 꺼짐') ? t : null })
   ok('meet: 상대가 카메라를 끄면 「카메라 꺼짐」', !!muted, fmt(muted ?? (await tile(c, A))))

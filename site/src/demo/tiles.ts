@@ -1,8 +1,11 @@
 // author: kodeholic (powered by Claude)
 // 영상 격자 — 사람마다 칸 하나(이름 · 영상 · 마이크/카메라 꺼짐 표시). 음성무전의 전이중 영상과 화상회의가 같이 쓴다.
 // 받는 영상은 RemoteTrack.attach(video) 로 붙인다 — 줄(mid)이 바뀌어 mediaStreamTrack 이 갈리면 SDK 가 다시 붙인다(SDK:RULE-PUB-DUPLEX-SWITCH 「상대가 보는 것」).
-// 칸 모양은 원본 모양을 따른다(video 의 videoWidth/videoHeight · resize 사건 — 폰을 돌리면 같이 바뀐다). 세로 원본을 가로 칸에 잘라 채우면 가운데 4 할만 보이고
-// 2 배 넘게 확대돼 화질이 뭉개져 보였다(20261129 폰 → PC). 칸 안은 contain — 높이 상한에 걸려도 자르지 않고 남는 곳은 비운다.
+// 칸 모양은 원본과 무관하게 한 가지다(좁은 화면 3:4 · 넓은 화면 16:9 — style.css). 원본은 칸 안에 잘라 채우지 않고 맞춰 넣는다(contain) —
+// 세로 원본을 가로 칸에 잘라 채우면 가운데 4 할만 보이고 2 배 넘게 확대돼 뭉개져 보였다(20261129). 원본 모양을 칸에 그대로 쓰면 격자가 길쭉해 어색했다(20261129 부장님).
+// 원본과 칸 모양이 다르면 남는 곳을 같은 영상을 흐리게 깔아 채운다(.tile-bg — 같은 MediaStream 을 요소 하나 더에 붙인다 · 받는 디코딩은 그대로 하나다).
+// 주소에 ?blur=0 이면 흐린 바탕 없이 검은 띠(그리기 비용 A/B — diag/video.ts 가 페이지 fps · 긴 프레임 · 버린 프레임을 남긴다).
+// 칸을 누르면 그 칸만 원본 모양 그대로 한 줄을 다 써서 크게 보인다(다시 누르면 돌아간다 · 음성무전 줄은 없음).
 // ★화면 밖 칸 — SDK adaptiveStream 은 안 보이는 칸을 paused 로 요청하고, 서버는 paused 트랙의 줄을 내리며(연:RULE-SUB-FILL 「줄을 원하는 트랙 = paused:false」),
 //   SDK 는 줄을 잃은 핸들을 끝낸다(ended · SDK 정의서 §10 정체성 표 — 요소 관찰도 같이 끝난다). 그러면 다시 받자고 할 쪽이 없어 칸이 굳는다(20261129 늦게 든 폰의 셋째 칸).
 //   그래서 trackUnreachable 로 온 「있는데 지금 안 받는 영상」은 칸(크기 · 자리)을 남겨 「영상 불러오는 중」으로 두고, 칸을 이 파일의 IntersectionObserver 로 보다가
@@ -13,9 +16,14 @@ import type { LocalTrack, RemoteInfo, RemoteTrack, Room } from '@oxlens/sdk'
 import { el } from '../chrome'
 import { currentFacing } from './camswitch'
 
+const BLUR = (() => { try { return new URLSearchParams(location.search).get('blur') !== '0' } catch { return true } })()
+/** 원본과 칸의 가로세로 비가 이만큼 넘게 다르면 흐린 바탕을 깐다 */
+const FILL_TOLERANCE = 0.06
+
 interface Tile {
   readonly box: HTMLElement
   readonly video: HTMLVideoElement
+  readonly bg: HTMLVideoElement
   readonly face: HTMLElement
   readonly badges: HTMLElement
   remote: RemoteTrack | null
@@ -52,6 +60,10 @@ export class Tiles {
     ? new IntersectionObserver((es) => { for (const e of es) this.onSeen(e.target as HTMLElement, e.isIntersecting) })
     : null
   private wakeTimer: ReturnType<typeof setInterval> | null = null
+  /** 칸 크기가 바뀌면 흐린 바탕이 필요한지 다시 본다 */
+  private readonly ro: ResizeObserver | null = typeof ResizeObserver === 'function'
+    ? new ResizeObserver((es) => { for (const e of es) { const t = [...this.tiles.values()].find((x) => x.box === e.target); if (t) this.fill(t) } })
+    : null
 
   /** keepEmpty = 영상이 없어도 사람 칸을 둔다(화상회의) · strip = 작은 칸을 가로 한 줄로(음성무전 — PTT 버튼이 화면 밖으로 밀리지 않게) */
   constructor(private readonly me: string, private readonly opts: { keepEmpty: boolean; strip?: boolean }) {
@@ -90,6 +102,7 @@ export class Tiles {
     const want = cam ? cam.mediaStreamTrack : null
     const cur = t.video.srcObject instanceof MediaStream ? t.video.srcObject.getVideoTracks()[0] ?? null : null
     if (want !== cur) t.video.srcObject = want ? new MediaStream([want]) : null
+    this.syncBg(t)
     t.box.dataset['mirror'] = currentFacing(want) === 'back' ? 'off' : 'on'
     if (this.localAction && this.localAction.parentElement !== t.box) t.box.append(this.localAction)
     t.videoOff = !cam || (o.videoOff ?? false)
@@ -118,6 +131,7 @@ export class Tiles {
 
   dispose(): void {
     this.io?.disconnect()
+    this.ro?.disconnect()
     if (this.wakeTimer) { clearInterval(this.wakeTimer); this.wakeTimer = null }
     this.offs.forEach((off) => off())
     this.offs.length = 0
@@ -153,6 +167,7 @@ export class Tiles {
       tile.remote?.detach(tile.video)
       tile.remote = t
       t.attach(tile.video)
+      this.syncBg(tile)
     }
     tile.videoOff = t.muted === true
     this.paint(tile)
@@ -219,17 +234,35 @@ export class Tiles {
     video.muted = true
     video.playsInline = true
     video.setAttribute('playsinline', '')
+    const bg = el('video', 'tile-bg')
+    bg.autoplay = true
+    bg.muted = true
+    bg.playsInline = true
+    bg.setAttribute('playsinline', '')
+    bg.setAttribute('aria-hidden', 'true')
+    bg.tabIndex = -1
     const face = el('div', 'tile-face', (userId[0] ?? '?').toUpperCase())
     face.setAttribute('aria-hidden', 'true')
     const cap = el('figcaption')
     const badges = el('span', 'tile-badges')
     cap.append(el('span', 'tile-name', userId === this.me ? `${userId} (나)` : userId), badges)
-    box.append(video, face, cap)
-    const t: Tile = { box, video, face, badges, remote: null, videoOff: true, micOff: false, waking: null, ar: this.lastAr.get(userId) ?? null, visible: false, wakes: 0, lost: false, wakingMuted: false }
+    box.append(bg, video, face, cap)
+    const t: Tile = { box, video, bg, face, badges, remote: null, videoOff: true, micOff: false, waking: null, ar: this.lastAr.get(userId) ?? null, visible: false, wakes: 0, lost: false, wakingMuted: false }
     this.io?.observe(box)
-    const shape = (): void => this.shape(t)
+    this.ro?.observe(box)
+    const shape = (): void => { this.shape(t); this.syncBg(t) }
     video.addEventListener('loadedmetadata', shape)
     video.addEventListener('resize', shape)
+    video.addEventListener('emptied', () => { this.syncBg(t); this.paint(t) })
+    video.addEventListener('loadeddata', () => this.paint(t))
+    // 누르면 원본 모양 그대로 크게(격자만 · 칸 위 단추는 그 단추의 일)
+    if (!this.opts.strip) box.addEventListener('click', (e) => {
+      if ((e.target as HTMLElement).closest('button')) return
+      const on = !box.classList.contains('zoom')
+      for (const x of this.tiles.values()) x.box.classList.remove('zoom')
+      box.classList.toggle('zoom', on)
+      this.fill(t)
+    })
     this.tiles.set(userId, t)
     if (userId === this.me) this.root.prepend(box)
     else this.root.append(box)
@@ -242,8 +275,10 @@ export class Tiles {
     const t = this.tiles.get(userId)
     if (!t) return
     this.io?.unobserve(t.box)
+    this.ro?.unobserve(t.box)
     t.remote?.detach(t.video)
     t.video.srcObject = null
+    t.bg.srcObject = null
     t.box.remove()
     this.tiles.delete(userId)
     this.root.dataset['count'] = String(this.tiles.size)
@@ -257,15 +292,36 @@ export class Tiles {
       this.lastAr.set(t.box.dataset['user'] ?? '', t.ar)
     }
     if (t.ar) {
-      t.box.style.setProperty('--ar', t.ar)
+      // --ar · --arn 은 크게 보기(.zoom)만 쓴다 — 격자의 칸 모양은 원본과 무관하다
       const [aw, ah] = t.ar.split('/').map(Number)
+      t.box.style.setProperty('--ar', t.ar)
+      t.box.style.setProperty('--arn', String((aw ?? 16) / (ah || 9)))
       t.box.dataset['shape'] = (ah ?? 0) > (aw ?? 0) ? 'portrait' : 'landscape'
-    } else { t.box.style.removeProperty('--ar'); delete t.box.dataset['shape'] }
+    } else { t.box.style.removeProperty('--ar'); t.box.style.removeProperty('--arn'); delete t.box.dataset['shape'] }
+    this.fill(t)
+  }
+
+  /** 흐린 바탕은 원본과 칸 모양이 다를 때만(그릴 것이 있을 때만) — 같으면 contain 이 칸을 다 채운다 */
+  private fill(t: Tile): void {
+    const w = t.video.videoWidth, h = t.video.videoHeight
+    const bw = t.box.clientWidth, bh = t.box.clientHeight
+    const need = BLUR && t.box.dataset['video'] === 'on' && !!w && !!h && !!bw && !!bh && Math.abs((w / h) / (bw / bh) - 1) > FILL_TOLERANCE
+    t.box.dataset['fill'] = need ? 'blur' : ''
+    if (need) this.syncBg(t)
+    else if (t.bg.srcObject) t.bg.srcObject = null
+  }
+
+  /** 흐린 바탕 요소에 같은 MediaStream — SDK 가 다시 붙여 srcObject 가 바뀌면 따라간다. SDK 는 이 요소를 모른다(관찰 · 층 고르기는 앞 요소만) */
+  private syncBg(t: Tile): void {
+    if (t.box.dataset['fill'] !== 'blur') return
+    const so = t.video.srcObject
+    if (t.bg.srcObject !== so) t.bg.srcObject = so
   }
 
   private paint(t: Tile): void {
     const off = t.videoOff || (t.waking !== null && t.wakingMuted)
-    const loading = t.waking !== null && !off
+    // 다시 받아 붙였는데 첫 프레임 전(readyState < HAVE_CURRENT_DATA)도 「불러오는 중」 — 그 사이 뱃지 없는 검은 칸이 보이지 않게
+    const loading = !off && (t.waking !== null || t.video.readyState < 2)
     t.box.dataset['video'] = loading ? 'loading' : off ? 'off' : 'on'
     this.shape(t)
     // ★video 요소는 숨기지 않는다 — 숨기면(display:none) SDK adaptiveStream 이 「안 보임」으로 보고 paused 를 요청해 서버가 줄을 내린다.
