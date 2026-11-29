@@ -3,11 +3,11 @@
 //   node scripts/local.mjs up [--https] [--no-build]   띄운다(앞에 붙어 있다 · Ctrl+C 로 모두 내린다)
 //   node scripts/local.mjs down                         다른 창에서 띄운 것까지 내린다(.local/pids.json)
 // hub · sfud 는 형제 저장소 oxlens-sfu 의 바이너리를 쓴다(짓지 않는다 — 그 target 은 다른 작업과 같이 쓴다).
-// 포트는 2층 시험(oxe2epy · hub 1974~1976)과 겹치지 않게 1984 판을 기본으로 둔다. 설정 파일 · 로그는 .local/ 에 둔다(git 밖).
+// 포트는 2층 시험(oxe2epy · hub 1974~1976)과 겹치지 않게 1984 판을 기본으로 둔다. 설정 파일 · 로그는 .local/ 에 둔다(git 밖) · 직전 실행 로그는 *.prev.out.
 // 채팅(화상회의): hub 의 채팅 저장소를 .local/data/chat.db(sqlite)로 켜고, 공간은 앱 서버가 서버의 개발 · 시험 도구 chat_seed 로 만든다
 // (공간 관리 입구가 아직 없다 — server/server.mjs 머리). chat_seed 가 없으면 채팅 없이 띄운다.
 import { spawn, spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { connect } from 'node:net'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -141,6 +141,11 @@ async function up() {
   }
 
   mkdirSync(join(LOCAL, 'log'), { recursive: true })
+  // 앞 실행의 로그는 .prev 로 하나 남긴다 — 다시 띄워도 직전 판(예: 부장님 확인 판)의 근거가 지워지지 않게
+  for (const name of ['hub', 'echo-bot', 'app']) {
+    const f = join(LOCAL, 'log', `${name}.out`)
+    if (existsSync(f)) renameSync(f, join(LOCAL, 'log', `${name}.prev.out`))
+  }
   mkdirSync(join(LOCAL, 'data'), { recursive: true })
   writeFileSync(join(LOCAL, 'system.toml'), systemToml())
   const base = `http://127.0.0.1:${PORT.hub}/media`

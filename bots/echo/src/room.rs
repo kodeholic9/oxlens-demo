@@ -42,8 +42,32 @@ pub struct Status {
     pub visitor: bool,
     pub echoes: u32,
     pub stay_ms: u64,
+    /// 마지막 되울림의 수치(받은 것 · 늦게 와서 못 담은 것 · 보낸 것) — 잘림을 잴 때 본다
+    pub last: Option<EchoStat>,
     #[serde(skip)]
     pub since: Instant,
+}
+
+/// 되울림 한 번의 수치 — 길이는 RTP 시각 범위(마지막 패킷 한 프레임 포함 · ms)
+#[derive(Clone, Debug, Default, Serialize)]
+pub struct EchoStat {
+    /// 화자가 말하는 동안 받아 둔 패킷 · 그 길이
+    pub heard: u32,
+    pub heard_ms: u64,
+    /// 화자가 놓은 사건 뒤에 도착해 담지 못한 같은 화자의 패킷 · 그 길이(다음 되울림 전까지 센다)
+    pub late: u32,
+    pub late_ms: u64,
+    /// 송신 시계에 넣은 프레임 · 실제로 나간 프레임 · 게이트에 막힌 프레임(oxpeer Stats 차)
+    pub written: u32,
+    pub sent: u64,
+    pub gated: u64,
+    /// 다 넣은 뒤 놓기까지(drain) ms
+    pub drain_ms: u64,
+}
+
+fn span_ms(first: u32, last: u32) -> u64 {
+    let ticks = last.wrapping_sub(first);
+    if ticks > u32::MAX / 2 { 0 } else { u64::from(ticks / OPUS_RATE_PER_MS) + FRAME.as_millis() as u64 }
 }
 
 pub type Board = Arc<Mutex<std::collections::BTreeMap<String, Status>>>;
@@ -144,6 +168,8 @@ struct State {
     heard: Vec<Heard>,
     held: Duration,
     echoes: u32,
+    /// 마지막 되울림 뒤 늦게 온 패킷(첫 · 마지막 RTP 시각 · 수)
+    late: Option<(u32, u32, u32)>,
 }
 
 /// 사건 하나의 결과 — 그대로 · 되울릴 차례 · 나가기
@@ -175,6 +201,9 @@ impl State {
             Event::Speaker { room, user_id } if room == self.room => {
                 let was = self.speaker.take();
                 self.speaker = user_id.filter(|u| *u != self.me);
+                if self.speaker.is_some() && was.is_none() {
+                    self.late = None;
+                }
                 if self.speaker.is_none() && was.is_some() && !self.heard.is_empty() {
                     self.held = Duration::ZERO;
                     return Next::Echo(std::mem::take(&mut self.heard));
@@ -192,7 +221,16 @@ impl State {
     /// 무전 슬롯 오디오(주인 없음)만 · 남이 말하는 동안만 · 출처가 남인 패킷만(출처 없는 서버 패딩은 담지 않는다)
     fn on_media(&mut self, p: oxpeer::MediaPacket) {
         let from_other = p.source.as_ref().is_some_and(|s| s.user_id.as_deref() != Some(self.me.as_str()));
-        if p.room != self.room || p.kind != "audio" || p.user_id.is_some() || self.speaker.is_none() || !from_other || self.held >= self.lim.max_hold {
+        if p.room != self.room || p.kind != "audio" || p.user_id.is_some() || !from_other {
+            return;
+        }
+        if self.speaker.is_none() {
+            let l = self.late.get_or_insert((p.timestamp, p.timestamp, 0));
+            l.1 = p.timestamp;
+            l.2 += 1;
+            return;
+        }
+        if self.held >= self.lim.max_hold {
             return;
         }
         if let Some(last) = self.heard.last() {
@@ -227,6 +265,7 @@ pub async fn run(t: Ticket, live: Live, lim: Limits, board: Board) {
         heard: Vec::new(),
         held: Duration::ZERO,
         echoes: 0,
+        late: None,
     };
     // 되울리는 동안(발언권을 기다리는 동안) 받은 다른 사건 — 버리지 않고 돌아와서 차례로 본다
     let mut deferred: std::collections::VecDeque<Event> = std::collections::VecDeque::new();
@@ -238,7 +277,12 @@ pub async fn run(t: Ticket, live: Live, lim: Limits, board: Board) {
         } else {
             tokio::select! {
                 _ = tokio::time::sleep_until(stay_end) => Next::Leave(End::MaxStay),
-                _ = tick.tick() => st.timed_out().map_or(Next::Stay, Next::Leave),
+                _ = tick.tick() => {
+                    if let Some((a, b, n)) = st.late {
+                        set(&board, &st.room, |s| if let Some(l) = s.last.as_mut() { l.late = n; l.late_ms = span_ms(a, b); });
+                    }
+                    st.timed_out().map_or(Next::Stay, Next::Leave)
+                }
                 e = events.next() => match e {
                     Some(e) => st.on_event(e),
                     None => Next::Leave(End::Closed("events".into())),
@@ -254,13 +298,28 @@ pub async fn run(t: Ticket, live: Live, lim: Limits, board: Board) {
             Next::Leave(end) => break 'life end,
             Next::Echo(packets) => {
                 set(&board, &st.room, |s| s.phase = "echoing");
-                let sent = echo_back(&client, &mut events, &mut deferred, &track, &st.room, &packets).await;
+                let before = client.stats().await;
+                let (written, drain_ms) = echo_back(&client, &mut events, &mut deferred, &track, &st.room, &packets).await;
+                let after = client.stats().await;
                 st.echoes += 1;
-                eprintln!("[echo-bot] {} 되울림 {} — 받은 {} · 보낸 {sent}", st.room, st.echoes, packets.len());
+                let stat = EchoStat {
+                    heard: packets.len() as u32,
+                    heard_ms: match (packets.first(), packets.last()) {
+                        (Some(a), Some(b)) => span_ms(a.ts, b.ts),
+                        _ => 0,
+                    },
+                    written: written as u32,
+                    sent: after.frames_sent - before.frames_sent,
+                    gated: after.frames_gated - before.frames_gated,
+                    drain_ms,
+                    ..EchoStat::default()
+                };
+                eprintln!("[echo-bot] {} 되울림 {} — {stat:?}", st.room, st.echoes);
                 let n = st.echoes;
                 set(&board, &st.room, |s| {
                     s.phase = "listening";
                     s.echoes = n;
+                    s.last = Some(stat);
                 });
             }
         }
@@ -282,10 +341,10 @@ async fn echo_back(
     track: &LocalTrack,
     room: &str,
     packets: &[Heard],
-) -> usize {
+) -> (usize, u64) {
     if !press_and_wait(client, events, deferred, room).await {
         let _ = client.ptt_release(room).await;
-        return 0;
+        return (0, 0);
     }
     let mut sent = 0usize;
     for (h, d) in packets.iter().zip(gaps(packets)) {
@@ -295,9 +354,11 @@ async fn echo_back(
         sent += 1;
     }
     // 송신 시계가 통에 쌓인 것을 다 내보낸 뒤 놓는다
+    let t = Instant::now();
     track.drain().await;
+    let drain_ms = t.elapsed().as_millis() as u64;
     let _ = client.ptt_release(room).await;
-    sent
+    (sent, drain_ms)
 }
 
 /// 누르고 허가 · 거절 · 시한을 기다린다 — 그사이 온 발언권 밖 사건은 `deferred` 에 둔다

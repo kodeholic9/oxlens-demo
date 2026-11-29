@@ -93,7 +93,7 @@ async fn enter(a: Args, board: Board, body: &[u8]) -> Reply {
         }
         b.insert(
             r.room.clone(),
-            Status { room: r.room.clone(), user: r.user.clone(), phase: "joining", visitor: false, echoes: 0, stay_ms: 0, since: Instant::now() },
+            Status { room: r.room.clone(), user: r.user.clone(), phase: "joining", visitor: false, echoes: 0, stay_ms: 0, last: None, since: Instant::now() },
         );
     }
     let t = Ticket { base: r.base, room: r.room, user: r.user, token: r.token };

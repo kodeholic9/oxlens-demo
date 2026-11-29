@@ -76,7 +76,7 @@ npm run local:down
 | hub 내부 버스 | `127.0.0.1:7491` | `LOCAL_BUS_PORT` |
 | 에코 봇 제어 | `127.0.0.1:5591` | `LOCAL_BOT_PORT` |
 | 채팅 저장소 | `.local/data/chat.db`(sqlite) — hub `[chat] db` 와 앱 서버 `chat_seed` 가 같은 파일을 쓴다 | — |
-| 로그 | `.local/log/hub.out` · `echo-bot.out` · `app.out`(띄울 때마다 새로) | — |
+| 로그 | `.local/log/hub.out` · `echo-bot.out` · `app.out`(띄울 때마다 새로 · 직전 실행은 `*.prev.out`) | — |
 
 **폰에서 보기**(`npm run local:https`)
 - PC 와 같은 와이파이에서 띄운 화면에 찍힌 `https://<LAN IP>:5590` 으로 들어간다(공유기가 IP 를 바꾸면 달라진다).
@@ -155,6 +155,7 @@ cd bots/echo && cargo run --release
 | 되울림 | 무전 슬롯 오디오를 화자가 말하는 동안 받아 두고, 화자가 놓으면 발언권을 눌러 허가 사이에 RTP 시각 차대로 다시 내고 놓는다(DTX 침묵 간격을 되살린다 · 간격 상한 1s) |
 | 나가는 때 | 방문자가 나가고 `--grace`(5s) · 들어간 뒤 `--arrive`(60s) 안에 방문자가 안 옴 · `--max-stay`(600s) · 접속 닫힘. 브라우저가 갑자기 죽으면 서버가 그 참가자를 명단에서 빼기까지(heartbeat · resume 창) 더 걸린다 |
 | 상한 | `--max-rooms`(20) — 넘으면 503 |
+| 수치 | `GET /rooms` 의 `last` — 마지막 되울림 한 번의 받은 패킷 · 길이(`heard` · `heard_ms`) · 화자가 놓은 사건 뒤에 와서 못 담은 것(`late` · `late_ms`) · 넣은 · 나간 · 게이트에 막힌 프레임(`written` · `sent` · `gated`) · 다 넣은 뒤 놓기까지(`drain_ms`). 소리 잘림을 잴 때 본다 |
 
 ## 성능 계기판
 
