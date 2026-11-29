@@ -14,12 +14,39 @@ const SESSION_STATE: Record<SessionState, string> = { disconnected: '연결 끊�
 const MODE: Record<Participant['mode'], string> = { talk: '말하기', listen: '듣기' }
 const CODE = /^[a-z0-9-]{1,32}$/
 
-interface Ticket {
+export interface Ticket {
   readonly token: string
   readonly base: string
   readonly roomId: string
   readonly code: string
+  /** 에코처럼 앱 서버가 봇을 붙인 방이면 그 봇의 user_id */
+  readonly bot?: string
 }
+
+/** 들어간 방 위에 데모마다의 기능을 얹는 재료 — 돌려준 함수는 나갈 때 부른다 */
+export interface Joined {
+  readonly client: OxLensClient
+  readonly room: Room
+  readonly userId: string
+  readonly ticket: Ticket
+  readonly dash: Dash
+  /** 데모 기능을 그릴 칸(참가자 목록 위) */
+  readonly slot: HTMLElement
+}
+
+export interface DemoHooks {
+  onJoined?(j: Joined): (() => void) | Promise<() => void>
+}
+
+/** 앱 서버가 알려 준 오류 코드 → 일반어 문구(그대로 보인다) */
+const TICKET_ERROR: Record<string, string> = {
+  bot_unreachable: '되돌려 줄 봇을 시작하지 못했습니다. 잠시 뒤 다시 시도해 주세요.',
+  bot_failed: '되돌려 줄 봇을 시작하지 못했습니다. 잠시 뒤 다시 시도해 주세요.',
+  bot_busy: '지금은 이용하는 분이 많아 시작할 수 없습니다. 잠시 뒤 다시 시도해 주세요.',
+}
+
+/** 화면에 그대로 보일 문구를 든 오류 */
+export class Notice extends Error {}
 
 function remembered(key: string): string | null {
   try { return localStorage.getItem(key) } catch { return null }
@@ -33,23 +60,29 @@ function guestName(): string {
   return `guest-${Math.random().toString(36).slice(2, 6)}`
 }
 
-async function ticket(demo: DemoId, userId: string, code: string | null): Promise<Ticket> {
+async function ticket(demo: DemoId, userId: string, code: string | null, refresh = false): Promise<Ticket> {
   const r = await fetch('/token', {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(code ? { demo, userId, code } : { demo, userId }),
+    body: JSON.stringify({ demo, userId, ...(code ? { code } : {}), ...(refresh ? { refresh } : {}) }),
   })
   const body: unknown = await r.json().catch(() => ({}))
   const b = (typeof body === 'object' && body !== null ? body : {}) as Record<string, unknown>
-  if (!r.ok) throw new Error(`토큰을 받지 못했습니다 — ${String(b['error'] ?? r.status)}`)
-  return { token: String(b['token']), base: String(b['base']), roomId: String(b['roomId']), code: String(b['code']) }
+  if (!r.ok) {
+    const known = TICKET_ERROR[String(b['error'])]
+    if (known) throw new Notice(known)
+    throw new Error(`토큰을 받지 못했습니다 — ${String(b['error'] ?? r.status)}`)
+  }
+  const bot = typeof b['bot'] === 'string' ? b['bot'] : undefined
+  return { token: String(b['token']), base: String(b['base']), roomId: String(b['roomId']), code: String(b['code']), ...(bot ? { bot } : {}) }
 }
 
 function describe(e: unknown): string {
+  if (e instanceof Notice) return e.message
   if (e instanceof OxLensError) return `${e.code} ${e.name} (${e.category})`
   return e instanceof Error ? e.message : String(e)
 }
 
-export function mountDemo(id: DemoId): void {
+export function mountDemo(id: DemoId, hooks: DemoHooks = {}): void {
   mountChrome()
   const demo = DEMOS.find((d) => d.id === id) as Demo
   document.title = `${demo.title} · OxLens 데모`
@@ -85,9 +118,10 @@ export function mountDemo(id: DemoId): void {
   live.hidden = true
   const status = el('p', 'status mono', '연결 전')
   const roster = el('ul', 'roster')
+  const slot = el('div', 'demo-slot')
   const leave = el('button', '', '나가기')
   leave.type = 'button'
-  live.append(status, el('h2', '', '참가자'), roster, leave)
+  live.append(status, slot, el('h2', '', '참가자'), roster, leave)
 
   const err = el('p', 'error')
   err.setAttribute('role', 'alert')
@@ -102,7 +136,7 @@ export function mountDemo(id: DemoId): void {
 
   const showError = (text: string | null): void => { err.hidden = text === null; err.textContent = text ?? '' }
   const drawRoster = (list: readonly Participant[], me: string): void => {
-    roster.replaceChildren(...list.map((p) => el('li', '', `${p.userId}${p.userId === me ? ' (나)' : ''} · ${MODE[p.mode]}`)))
+    roster.replaceChildren(...list.map((p) => el('li', '', `${p.userId}${p.userId === me ? ' (나)' : ''}${p.participantType === 'bot' ? ' (봇)' : ''} · ${MODE[p.mode]}`)))
   }
 
   const close = async (): Promise<void> => {
@@ -114,13 +148,18 @@ export function mountDemo(id: DemoId): void {
     live.hidden = true; form.hidden = false; join.disabled = false
     status.textContent = '연결 전'
     roster.replaceChildren()
+    slot.replaceChildren()
   }
 
   const enter = async (userId: string, code: string | null): Promise<void> => {
     let t = await ticket(id, userId, code)
     const c = createClient({ base: t.base, token: t.token, statsIntervalMs: STATS_INTERVAL_MS })
     client = c
-    const refresh = async (): Promise<void> => { t = await ticket(id, userId, t.code); c.setToken(t.token) }
+    const refresh = async (): Promise<void> => {
+      const n = await ticket(id, userId, t.code, demo.room === 'visitor')
+      t = { ...n, ...(t.bot ? { bot: t.bot } : {}) }
+      c.setToken(t.token)
+    }
     offs.push(dash.attach(c, STATS_INTERVAL_MS))
     offs.push(c.on('session', (s) => {
       status.textContent = `${SESSION_STATE[s.state]}${s.recovering ? ' · 복구 중' : ''}${s.reason ? ` · ${s.reason.name}` : ''} · ${userId} · 방 ${t.code}`
@@ -138,6 +177,7 @@ export function mountDemo(id: DemoId): void {
     offs.push(r.on('participants', (list) => drawRoster(list, userId)))
     offs.push(r.on('forced', (e) => { showError(`방에서 퇴장되었습니다 — ${e.cause}`); void close() }))
     offs.push(dash.watchPtt(r.ptt))
+    if (hooks.onJoined) offs.push(await hooks.onJoined({ client: c, room: r, userId, ticket: t, dash, slot }))
   }
 
   form.addEventListener('submit', (ev) => {
@@ -153,7 +193,7 @@ export function mountDemo(id: DemoId): void {
     form.hidden = true; live.hidden = false
     status.textContent = '들어가는 중…'
     enter(userId, code).catch(async (e: unknown) => {
-      showError(`입장하지 못했습니다 — ${describe(e)}`)
+      showError(e instanceof Notice ? e.message : `입장하지 못했습니다 — ${describe(e)}`)
       await close()
     })
   })

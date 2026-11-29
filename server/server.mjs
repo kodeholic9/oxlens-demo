@@ -2,6 +2,8 @@
 // 데모 사이트 앱 서버 — 정적 파일(build/) · 토큰 발급 · 방 만들기. Node 18 이상, 의존성 없음.
 // ★API 비밀은 이 서버에만 둔다(연:RULE-TRN-HTTP-AUTH-TWO) — 페이지는 POST /token 만 부르고 hub 의 /auth/token 을 직접 부르지 않는다.
 // ★방 id 는 이 서버가 짓는다 — `<데모>-<코드>`. 데모 이름과 코드 글자를 여기서 거르므로 페이지가 임의의 방에 토큰을 받아 가지 못한다.
+// ★에코(방문자마다 방 하나)는 입장 때 방 + 에코 봇 하나를 붙인다 — 방을 만들고(수명 TTL 을 준다) · 봇 토큰(participant_type 2)을 발급해
+//   봇 프로세스(bots/echo · loopback 제어 HTTP)에 「이 방에 들어가라」를 부르고 · 봇이 들어간 뒤에 방문자 토큰을 낸다. 봇은 방문자가 나가면 스스로 나간다.
 // --https: 다른 기기(폰)에서 붙는 판 — 브라우저는 https 에서만 마이크 · 카메라를 연다. LAN IP 인증서(mkcert)로 https 를 열고
 //          hub 접속점을 같은 주소 아래로 중계한다. 미디어(RTP)는 sfud 로 곧장 간다.
 //          ★중계는 SDK 가 부르는 경로만 넘긴다 — WS `/ws` 업그레이드 · `GET /rooms` · `GET /rooms/<방>`(재동기). 나머지는 404.
@@ -23,6 +25,7 @@ const PORT = Number(process.env.PORT ?? 5590)
 const BASE = process.env.OXLENS_BASE ?? 'http://127.0.0.1:1974/media'
 const API_KEY = process.env.OXLENS_API_KEY ?? 'ox_k_demo'
 const API_SECRET = process.env.OXLENS_API_SECRET ?? 'ox_s_demo'
+const ECHO_BOT = process.env.OXLENS_ECHO_BOT ?? 'http://127.0.0.1:5591'
 const HTTPS = process.argv.includes('--https')
 const HUB = new URL(BASE)
 const HUB_PATH = HUB.pathname.replace(/\/+$/, '')
@@ -32,6 +35,10 @@ const DEMOS = new Set(['echo', 'meet', 'ptt', 'kkt'])
 const PER_VISITOR = new Set(['echo'])
 const USER_ID = /^[\p{L}\p{N}_-]{1,24}$/u
 const CODE = /^[a-z0-9-]{1,32}$/
+const BOT_PREFIX = 'echo-bot-'
+// 방 수명(연:ROOM.op.ROOM_CREATE `unused_ttl_secs` · `departure_ttl_secs`) — 안 주면 서버 정책값(상용 기본 = 영구)이다.
+// 에코 방은 방문자 하나 + 봇 하나라 다 나가면 바로 거둔다. 봇이 먼저 들어가므로 unused 는 봇이 못 들어간 때의 몫이다.
+const ROOM_TTL = { echo: { unused_ttl_secs: 30, departure_ttl_secs: 5 } }
 
 const MIME = {
   '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8',
@@ -39,21 +46,47 @@ const MIME = {
   '.woff2': 'font/woff2', '.txt': 'text/plain; charset=utf-8',
 }
 
-async function tokenFor(userId) {
+async function tokenFor(userId, participantType) {
   const r = await fetch(`${BASE}/auth/token`, {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ api_key: API_KEY, api_secret: API_SECRET, user_id: userId }),
+    body: JSON.stringify({ api_key: API_KEY, api_secret: API_SECRET, user_id: userId, ...(participantType ? { participant_type: participantType } : {}) }),
   })
   if (!r.ok) throw new Error(`auth/token ${r.status}`)
   return (await r.json()).token
 }
 
-async function createRoom(roomId, token) {
+async function createRoom(roomId, token, ttl) {
   const r = await fetch(`${BASE}/rooms`, {
     method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
-    body: JSON.stringify({ room_id: roomId, name: roomId }),
+    body: JSON.stringify({ room_id: roomId, name: roomId, ...(ttl ?? {}) }),
   })
   if (!r.ok && r.status !== 409) throw new Error(`rooms ${r.status}`)
+}
+
+class BotError extends Error {
+  constructor(code, detail) { super(`${code}${detail ? ` · ${detail}` : ''}`); this.code = code }
+}
+
+// 에코 봇을 방에 들인다 — 봇이 들어가 발행까지 끝내야 돌아온다(그 뒤에 방문자가 들어간다)
+async function summonEchoBot(roomId, code) {
+  const user = `${BOT_PREFIX}${code}`
+  const token = await tokenFor(user, 2)
+  let r
+  try {
+    r = await fetch(`${ECHO_BOT}/rooms`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ base: BASE, room: roomId, user, token }),
+      signal: AbortSignal.timeout(20_000),
+    })
+  } catch (e) {
+    throw new BotError('bot_unreachable', e instanceof Error ? e.message : String(e))
+  }
+  if (r.status === 503) throw new BotError('bot_busy')
+  if (!r.ok) {
+    const b = await r.json().catch(() => ({}))
+    throw new BotError('bot_failed', `${r.status} ${b.detail ?? b.error ?? ''}`.trim())
+  }
+  return user
 }
 
 function json(res, status, body) {
@@ -77,19 +110,34 @@ async function issue(req, res) {
   let { code } = body
   if (typeof demo !== 'string' || !DEMOS.has(demo)) return json(res, 400, { error: 'demo' })
   if (typeof userId !== 'string' || !USER_ID.test(userId)) return json(res, 400, { error: 'userId' })
-  if (code === undefined || code === null || code === '') {
-    if (!PER_VISITOR.has(demo)) return json(res, 400, { error: 'code' })
-    code = randomBytes(4).toString('hex')
-  }
-  if (typeof code !== 'string' || !CODE.test(code)) return json(res, 400, { error: 'code' })
+  if (userId.startsWith(BOT_PREFIX)) return json(res, 400, { error: 'userId' })
+  const perVisitor = PER_VISITOR.has(demo)
+  // 방문자마다 방 하나인 데모는 코드를 늘 여기서 짓는다 — 남의 에코 방 코드로 토큰을 받아 가지 못하게
+  if (perVisitor) code = randomBytes(4).toString('hex')
+  else if (typeof code !== 'string' || !CODE.test(code)) return json(res, 400, { error: 'code' })
   const roomId = `${demo}-${code}`
+  // 토큰 재발급(tokenRequired)은 같은 방 코드로 다시 부른다 — 방 · 봇은 그대로 두고 토큰만 낸다
+  const refresh = perVisitor && typeof body.code === 'string' && CODE.test(body.code) && body.refresh === true
   try {
+    if (refresh) {
+      const token = await tokenFor(userId)
+      return json(res, 200, { token, base: baseFor(req), roomId: `${demo}-${body.code}`, code: body.code })
+    }
     const token = await tokenFor(userId)
-    await createRoom(roomId, token)
-    return json(res, 200, { token, base: HTTPS ? `https://${req.headers.host}${HUB.pathname}` : BASE, roomId, code })
+    await createRoom(roomId, token, ROOM_TTL[demo])
+    const bot = demo === 'echo' ? await summonEchoBot(roomId, code) : undefined
+    return json(res, 200, { token, base: baseFor(req), roomId, code, ...(bot ? { bot } : {}) })
   } catch (e) {
+    if (e instanceof BotError) {
+      console.warn(`[echo] ${roomId} 봇을 붙이지 못함 — ${e.message}`)
+      return json(res, 503, { error: e.code })
+    }
     return json(res, 502, { error: String(e instanceof Error ? e.message : e) })
   }
+}
+
+function baseFor(req) {
+  return HTTPS ? `https://${req.headers.host}${HUB.pathname}` : BASE
 }
 
 async function serveStatic(res, pathname) {
@@ -235,6 +283,6 @@ if (HTTPS) {
   })
 } else {
   createServer(handle).listen(PORT, () => {
-    console.log(`oxlens demo  http://localhost:${PORT}   (hub ${BASE} · 정적 ${STATIC})`)
+    console.log(`oxlens demo  http://localhost:${PORT}   (hub ${BASE} · 에코 봇 ${ECHO_BOT} · 정적 ${STATIC})`)
   })
 }

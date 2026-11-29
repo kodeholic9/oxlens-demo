@@ -1,4 +1,195 @@
 // author: kodeholic (powered by Claude)
-import { mountDemo } from './shell'
+// ③ 음성 에코 — 누르고 말하고 놓으면, 앱 서버가 붙인 에코 봇(bots/echo)이 받아 둔 말을 발언권을 잡고 그대로 돌려준다.
+// 화면: PTT 버튼(누르는 동안 말하기) · 지금 상태(듣는 중 · 말하는 중 · 되돌려 주는 중) · 지연 둘(context 202611/20261129a §5 ③ E-a):
+//   · 말하기 허가까지 = 계기판의 PTT grant latency 와 같은 값(Dash.onGrant)
+//   · 목소리가 돌아오기까지 = 허가를 쥔 채 손을 뗀 때부터 돌아온 소리의 첫 패킷 도착까지 — 받는 트랙 getStats 를 20ms 마다 보고, 패킷 수가 처음 는 보고의
+//     `lastPacketReceivedTimestamp`(그 묶음의 마지막 패킷 도착 시각 · 페이지와 같은 시계)를 쓴다. 크로뮴은 수가 묶음으로 늘어(약 50ms 간격) 묶음 안 첫 패킷보다
+//     최대 그 묶음 길이만큼 크게 나온다. 그 필드가 없으면 처음 는 것을 본 시각.
+// 값은 SDK 공개 표면만 쓴다(room.ptt 의 state · speaker 사건 · RemoteTrack.getStats).
+import { OxLensError, type PttState, type RemoteTrack } from '@oxlens/sdk'
+import { el } from '../chrome'
+import { mountDemo, type Joined } from './shell'
 
-mountDemo('echo')
+const RETURN_POLL_MS = 20
+const RETURN_GIVE_UP_MS = 15_000
+
+type View = 'preparing' | 'idle' | 'requesting' | 'talking' | 'echoing' | 'blocked' | 'ended'
+
+const LABEL: Record<View, string> = {
+  preparing: '마이크 준비 중',
+  idle: '듣는 중',
+  requesting: '요청 중',
+  talking: '말하는 중',
+  echoing: '되돌려 주는 중',
+  blocked: '마이크를 쓸 수 없음',
+  ended: '에코 끝남',
+}
+
+const BUTTON: Record<View, string> = {
+  preparing: '준비 중',
+  idle: '누르고 말하기',
+  requesting: '누르고 말하기',
+  talking: '말하는 중',
+  echoing: '듣는 중',
+  blocked: '마이크 꺼짐',
+  ended: '끝남',
+}
+
+interface Inbound {
+  readonly packets: number
+  /** 마지막 패킷 도착 시각(performance.timeOrigin 기준 ms) */
+  readonly lastAt: number | null
+}
+
+async function inbound(t: RemoteTrack): Promise<Inbound> {
+  let packets = 0
+  let lastAt: number | null = null
+  ;(await t.getStats()).forEach((s: { type?: string; kind?: string; packetsReceived?: number; lastPacketReceivedTimestamp?: number }) => {
+    if (s.type !== 'inbound-rtp' || s.kind !== 'audio') return
+    packets += s.packetsReceived ?? 0
+    if (typeof s.lastPacketReceivedTimestamp === 'number') lastAt = Math.max(lastAt ?? 0, s.lastPacketReceivedTimestamp)
+  })
+  return { packets, lastAt }
+}
+
+function slotAudio(j: Joined): RemoteTrack | undefined {
+  return j.room.tracks.find((t) => t.type === 'slot' && t.kind === 'audio')
+}
+
+function echo(j: Joined): () => void {
+  const { client, room, userId, slot, dash, ticket } = j
+  const ptt = room.ptt
+  ptt.input = 'hold'
+
+  const box = el('section', 'echo')
+  const state = el('p', 'echo-state', LABEL.preparing)
+  state.setAttribute('aria-live', 'polite')
+  const hint = el('p', 'muted echo-hint', '버튼을 누르고 있는 동안 말하고, 손을 떼면 봇이 들은 그대로 들려줍니다.')
+  const btn = el('button', 'ptt-big', BUTTON.preparing)
+  btn.type = 'button'
+  btn.disabled = true
+  const sound = el('p', 'echo-sound')
+  sound.hidden = true
+  sound.textContent = '소리가 꺼져 있습니다. 화면을 한 번 눌러 주세요.'
+  const figs = el('dl', 'echo-figs')
+  const grantV = el('dd', 'mono', '—')
+  const returnV = el('dd', 'mono', '—')
+  figs.append(el('dt', '', '말하기 허가까지'), grantV, el('dt', '', '목소리가 돌아오기까지'), returnV)
+  const note = el('p', 'muted echo-note', '「목소리가 돌아오기까지」는 손을 뗀 때부터 돌아온 소리의 첫 패킷이 도착할 때까지입니다.')
+  const err = el('p', 'error')
+  err.hidden = true
+  box.append(state, btn, sound, figs, note, hint, err)
+  slot.append(box)
+
+  let view: View = 'preparing'
+  let ready = false
+  let speaker: string | null = null
+  let holding = false
+  let watch = 0
+  let botHere = ticket.bot === undefined || room.participants.some((p) => p.userId === ticket.bot)
+  let ended = false
+  const offs: (() => void)[] = []
+
+  const draw = (): void => {
+    const s = ptt.state
+    if (ended) view = 'ended'
+    else if (!ready) view = view === 'blocked' ? 'blocked' : 'preparing'
+    else if (speaker && speaker !== userId) view = 'echoing'
+    else if (s.phase === 'has_permission') view = 'talking'
+    else if (s.arming || s.phase === 'pending_request' || s.phase === 'queued') view = 'requesting'
+    else view = 'idle'
+    state.textContent = LABEL[view]
+    state.dataset['view'] = view
+    btn.dataset['view'] = view
+    btn.textContent = BUTTON[view]
+    btn.disabled = !ready || view === 'echoing' || view === 'ended'
+    btn.setAttribute('aria-pressed', String(view === 'talking'))
+  }
+  const fail = (text: string | null): void => { err.hidden = text === null; err.textContent = text ?? '' }
+
+  /** 손을 뗀 때부터 돌아온 소리의 첫 패킷까지 — 다시 누르면 그 판은 버린다 */
+  const watchReturn = async (t0: number): Promise<void> => {
+    const my = ++watch
+    const t = slotAudio(j)
+    if (!t) return
+    const base = await inbound(t).catch(() => null)
+    if (base === null) return
+    returnV.textContent = '재는 중…'
+    while (my === watch && performance.now() - t0 < RETURN_GIVE_UP_MS) {
+      await new Promise((r) => setTimeout(r, RETURN_POLL_MS))
+      const seenAt = performance.now()
+      const n = await inbound(t).catch(() => base)
+      if (my !== watch) return
+      if (n.packets > base.packets) {
+        const at = n.lastAt !== null && n.lastAt - performance.timeOrigin >= t0 ? n.lastAt - performance.timeOrigin : seenAt
+        returnV.textContent = `${(at - t0).toFixed(0)} ms`
+        return
+      }
+    }
+    if (my === watch) returnV.textContent = '—'
+  }
+
+  const down = (): void => {
+    void client.media.startAudio().catch(() => undefined)
+    if (!ready || view === 'echoing' || holding) return
+    holding = true
+    watch++
+    fail(null)
+    ptt.press({ source: 'user' }).catch((e: unknown) => { if (e instanceof OxLensError) fail(`말하기를 시작하지 못했습니다 — ${e.name}`) })
+  }
+  const up = (): void => {
+    if (!holding) return
+    holding = false
+    if (ptt.state.phase === 'has_permission') void watchReturn(performance.now())
+    void ptt.release().catch(() => undefined)
+  }
+
+  const on = <K extends keyof HTMLElementEventMap>(t: EventTarget, name: K, fn: (e: HTMLElementEventMap[K]) => void): void => {
+    t.addEventListener(name, fn as EventListener)
+    offs.push(() => t.removeEventListener(name, fn as EventListener))
+  }
+  on(btn, 'pointerdown', (e) => { e.preventDefault(); btn.setPointerCapture(e.pointerId); down() })
+  on(btn, 'pointerup', () => up())
+  on(btn, 'pointercancel', () => up())
+  on(btn, 'lostpointercapture', () => up())
+  on(btn, 'contextmenu', (e) => e.preventDefault())
+  on(btn, 'keydown', (e) => { if ((e.key === ' ' || e.key === 'Enter') && !e.repeat) { e.preventDefault(); down() } })
+  on(btn, 'keyup', (e) => { if (e.key === ' ' || e.key === 'Enter') { e.preventDefault(); up() } })
+  on(document, 'pointerdown', () => { void client.media.startAudio().catch(() => undefined) })
+
+  offs.push(ptt.on('state', (_s: PttState) => draw()))
+  offs.push(ptt.on('speaker', (e) => { speaker = e.userId; draw() }))
+  offs.push(ptt.on('denied', () => fail('지금은 말할 수 없습니다. 잠시 뒤 다시 눌러 주세요.')))
+  // 봇은 머묾 상한(bots/echo `--max-stay`)이 차면 먼저 나간다 — 혼자 남은 것을 알린다
+  offs.push(room.on('participants', (list) => {
+    if (ticket.bot === undefined) return
+    const here = list.some((p) => p.userId === ticket.bot)
+    if (botHere && !here) {
+      ended = true
+      if (holding) { holding = false; void ptt.release().catch(() => undefined) }
+      fail('에코 시간이 끝났습니다. 다시 해 보려면 나갔다가 다시 들어와 주세요.')
+    }
+    botHere = here
+    draw()
+  }))
+  offs.push(client.on('audioPlayback', (ok) => { sound.hidden = ok }))
+  offs.push(dash.onGrant((g) => { grantV.textContent = `${g.ms.toFixed(0)} ms${g.queued ? ' (차례 기다림 포함)' : ''}` }))
+
+  ptt.enable()
+    .then(() => { ready = true; draw() })
+    .catch((e: unknown) => {
+      view = 'blocked'
+      draw()
+      fail(e instanceof OxLensError && e.category === 'device'
+        ? '마이크를 쓸 수 없습니다. 브라우저에서 이 사이트의 마이크 사용을 허용한 뒤 다시 들어와 주세요.'
+        : `마이크를 준비하지 못했습니다 — ${e instanceof OxLensError ? e.name : String(e)}`)
+    })
+  draw()
+
+  return () => {
+    watch++
+    offs.forEach((off) => off())
+  }
+}
+
+mountDemo('echo', { onJoined: echo })

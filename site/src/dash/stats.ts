@@ -111,12 +111,15 @@ export function derive(t: number, cur: ServerRaw, prev: ServerRaw | null, prevT:
     const d = delta(r, p, 'bytesReceived')
     if (d !== null) recvBytes = (recvBytes ?? 0) + d
     if (r['kind'] === 'audio') {
-      const j = num(r['jitter'])
-      if (j !== null && (delta(r, p, 'packetsReceived') ?? 0) > 0) jitter = Math.max(jitter ?? 0, j * 1000)
-      jbDelay += delta(r, p, 'jitterBufferDelay') ?? 0
-      jbCount += delta(r, p, 'jitterBufferEmittedCount') ?? 0
-      concealed += delta(r, p, 'concealedSamples') ?? 0
-      samples += delta(r, p, 'totalSamplesReceived') ?? 0
+      // 패킷이 든 표본만 — 반이중(무전)은 아무도 말하지 않는 동안 받는 것이 없고, 그 사이 재생기가 채운 침묵을 손실 메움으로 세면 Concealment 가 100 % 로 보인다
+      if ((delta(r, p, 'packetsReceived') ?? 0) > 0) {
+        const j = num(r['jitter'])
+        if (j !== null) jitter = Math.max(jitter ?? 0, j * 1000)
+        jbDelay += delta(r, p, 'jitterBufferDelay') ?? 0
+        jbCount += delta(r, p, 'jitterBufferEmittedCount') ?? 0
+        concealed += delta(r, p, 'concealedSamples') ?? 0
+        samples += delta(r, p, 'totalSamplesReceived') ?? 0
+      }
     } else if (r['kind'] === 'video' && dt) {
       const f = delta(r, p, 'framesDecoded')
       if (f !== null) fpsIn = Math.max(fpsIn ?? 0, f / dt)

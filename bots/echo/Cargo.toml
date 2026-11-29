@@ -1,0 +1,23 @@
+# author: kodeholic (powered by Claude)
+# 음성 에코 봇 — 데모 사이트 ③. oxpeer(서버사이드 SDK)로 짓는다. 한 프로세스가 여러 에코 방을 맡는다(방마다 oxpeer Client 하나).
+# 앱 서버(server/server.mjs)가 loopback 제어 HTTP 로 「이 방에 들어가라」를 부른다. 토큰은 앱 서버가 발급해 넘기므로 API 비밀은 여기에 없다.
+# oxpeer 가 AGPL-3.0-only 라 이 봇도 같은 조건이다.
+[package]
+name = "oxlens-echo-bot"
+version = "0.1.0"
+edition = "2024"
+license = "AGPL-3.0-only"
+publish = false
+
+# 형제 저장소의 workspace 에 끼지 않는다(이 폴더 하나가 제 workspace)
+[workspace]
+
+[dependencies]
+oxpeer = { path = "../../../oxlens-sfu/crates/oxpeer", default-features = false }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "sync", "time", "io-util", "signal"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+bytes = "1"
+
+[profile.release]
+debug = 0

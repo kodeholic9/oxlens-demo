@@ -7,8 +7,8 @@ OxLens 홈페이지 겸 데모 사이트. 홈 · 데모(음성 에코 · 음성�
 | 폴더 | 내용 |
 |---|---|
 | `site/` | 정적 페이지(TypeScript · 프레임워크 없음). `index.html` 홈 · `demo/` 데모 목록과 데모마다 한 페이지 · `play/` 게임 카드 목록. `src/catalog.ts` 가 데모 · 게임 목록의 단일 출처, `src/dash/` 가 모든 데모 공통의 접는 성능 계기판 |
-| `server/` | 앱 서버 `server.mjs`(Node 18 이상 · 의존성 없음). 정적 파일 · `POST /token`(토큰 발급 · 방 만들기) · `--https`(폰용 · hub 접속점 중계). API 비밀은 여기에만 둔다 |
-| `bots/` | oxpeer 로 짓는 상주 봇(Rust). 에코 봇부터 이곳에 짓는다(폴더는 첫 봇과 함께 생긴다) |
+| `server/` | 앱 서버 `server.mjs`(Node 18 이상 · 의존성 없음). 정적 파일 · `POST /token`(토큰 발급 · 방 만들기 · 에코 봇 부르기) · `--https`(폰용 · hub 접속점 중계). API 비밀은 여기에만 둔다 |
+| `bots/echo/` | 음성 에코 봇(Rust · oxpeer). 한 프로세스가 여러 에코 방을 맡고 앱 서버가 loopback 제어 HTTP 로 부른다. oxpeer 가 AGPL-3.0-only 라 이 봇도 같다 |
 
 ## SDK 들여오기
 
@@ -24,11 +24,17 @@ OxLens 홈페이지 겸 데모 사이트. 홈 · 데모(음성 에코 · 음성�
 
 ## 띄우기
 
-준비: Node 20.19 이상(Vite 8) · 형제 저장소 `oxlens-sdk-web` 을 짓고 · hub · sfud 가 떠 있을 것(맥은 `oxlens-sfu` 에서 `./target/debug/oxhubd --system system.toml --policy policy.toml`).
+준비: Node 20.19 이상(Vite 8) · 형제 저장소 `oxlens-sdk-web` 을 짓고 · hub · sfud 가 떠 있을 것(맥은 `oxlens-sfu` 에서 `./target/debug/oxhubd --system system.toml --policy policy.toml`) · 에코를 쓰려면 에코 봇도.
 
 ```bash
 npm install
 npm start
+```
+
+에코 봇(형제 저장소 `oxlens-sfu` 의 `crates/oxpeer` 를 경로 의존으로 쓴다):
+
+```bash
+cd bots/echo && cargo run --release
 ```
 
 `npm start` = `vite build`(→ `build/`) + 앱 서버. 기본 주소 `http://localhost:5590`.
@@ -38,6 +44,7 @@ npm start
 | `OXLENS_BASE` | `http://127.0.0.1:1974/media` | hub 접속점 |
 | `OXLENS_API_KEY` · `OXLENS_API_SECRET` | `ox_k_demo` · `ox_s_demo` | 토큰 발급 계정(hub `system.toml` 의 시연 계정) |
 | `PORT` | `5590` | 앱 서버 포트 |
+| `OXLENS_ECHO_BOT` | `http://127.0.0.1:5591` | 에코 봇 제어 주소(loopback) |
 | `OXLENS_DEMO_STATIC` | `build/` | 내보낼 정적 파일 폴더 |
 | `OXLENS_TLS_CERT` · `OXLENS_TLS_KEY` | 없음(mkcert 로 만든다) | `--https` 인증서 |
 
@@ -47,7 +54,19 @@ npm start
 
 ## 방과 토큰
 
-`POST /token { demo, userId, code? }` → `{ token, base, roomId, code }`. 방 id 는 앱 서버가 `<데모>-<코드>` 로 짓는다. 에코는 방문자마다 방 하나라 코드를 주지 않으면 앱 서버가 무작위 코드를 짓고, 나머지 데모는 방 코드를 받는다. 데모 이름 · 이름 · 코드 글자는 앱 서버가 거른다.
+`POST /token { demo, userId, code? }` → `{ token, base, roomId, code, bot? }`. 방 id 는 앱 서버가 `<데모>-<코드>` 로 짓는다. 에코는 방문자마다 방 하나라 코드를 늘 앱 서버가 무작위로 짓고(받은 코드는 쓰지 않는다), 나머지 데모는 방 코드를 받는다. 데모 이름 · 이름 · 코드 글자는 앱 서버가 거른다. 토큰 재발급은 `{ demo, userId, code, refresh: true }` — 에코 방 · 봇은 그대로 두고 토큰만 낸다.
+
+에코 입장 차례: 방 만들기(수명 `unused_ttl_secs` 30 · `departure_ttl_secs` 5 — 안 주면 서버 정책값이고 상용 기본은 영구다) → 봇 토큰 발급(`echo-bot-<코드>` · participant_type 2) → 봇에 `POST /rooms` → 봇이 들어가 반이중 오디오를 발행한 뒤 방문자 토큰을 낸다. 봇을 못 붙이면 `503 { error: bot_unreachable | bot_failed | bot_busy }` 이고 페이지가 일반어로 알린다. `echo-bot-` 으로 시작하는 이름은 방문자가 쓰지 못한다.
+
+## 에코 봇(`bots/echo`)
+
+| 무엇 | 꼴 |
+|---|---|
+| 구조 | 프로세스 하나 · 방마다 oxpeer `Client` 하나(user_id 도 방마다). 반이중 마이크는 사용자당 하나이고 발언 방을 따라 옮겨 다니므로, Client 하나로 여러 방을 맡으면 한 방에서 되돌려 주는 동안 다른 방이 기다린다 |
+| 제어 | loopback HTTP(인증 없음 — `--listen` 은 loopback 만 받는다). `POST /rooms { base, room, user, token }` · `GET /rooms`(지금 맡은 방 · 상태) · `GET /healthz` |
+| 되울림 | 무전 슬롯 오디오를 화자가 말하는 동안 받아 두고, 화자가 놓으면 발언권을 눌러 허가 사이에 RTP 시각 차대로 다시 내고 놓는다(DTX 침묵 간격을 되살린다 · 간격 상한 1s) |
+| 나가는 때 | 방문자가 나가고 `--grace`(5s) · 들어간 뒤 `--arrive`(60s) 안에 방문자가 안 옴 · `--max-stay`(600s) · 접속 닫힘. 브라우저가 갑자기 죽으면 서버가 그 참가자를 명단에서 빼기까지(heartbeat · resume 창) 더 걸린다 |
+| 상한 | `--max-rooms`(20) — 넘으면 503 |
 
 ## 성능 계기판
 
@@ -57,6 +76,8 @@ npm start
 |---|---|
 | 서버별 RTT · 손실 · 송수신 kbps · 추정 대역 · 지터 · 지터 버퍼 · 메움 · fps · 시뮬캐스트 층 · NACK · PLI | `client.diagnostics.on('stats')` 의 서버별 `{ pub, sub, network }` — 앞 표본과의 차는 계기판이 낸다 |
 | 연결 품질 등급 | `client.session.quality` · `session` 사건 |
-| 누름 → 허가 ms | `room.ptt` 의 `state` 바뀜 시각 |
+| PTT grant latency | `room.ptt` 의 `state` 바뀜 시각 |
+
+Jitter · Jitter buffer · Concealment 는 그 1초에 패킷을 받은 줄만 센다 — 반이중은 아무도 말하지 않는 동안 받는 것이 없고, 그 사이 재생기가 채운 침묵을 세면 Concealment 가 100 % 로 보인다.
 
 stats 주기는 `createClient({ statsIntervalMs: 1000 })` 로 1초. 최근 60초 그래프는 계기판이 받은 값을 쌓아 그린다. 접힘 여부는 브라우저 저장소에 기억하고, 저장소를 못 쓰면 접힌 채로 동작한다.

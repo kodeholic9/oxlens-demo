@@ -23,7 +23,7 @@ interface ServerView {
   samples: Sample[]
 }
 
-interface Grant {
+export interface Grant {
   readonly ms: number
   readonly queued: boolean
 }
@@ -49,6 +49,7 @@ export class Dash {
   private readonly note = el('p', 'dash-note muted')
   private readonly views = new Map<string, ServerView>()
   private readonly grants: Grant[] = []
+  private readonly grantFns = new Set<(g: Grant) => void>()
   private quality: Quality | null = null
   private open = readOpen()
 
@@ -99,7 +100,9 @@ export class Dash {
       if (s.phase === 'pending_request') requested = true
       if (s.phase === 'queued') { queued = true; requested = true }
       if (s.phase === 'has_permission') {
-        this.grants.unshift({ ms: now - since, queued })
+        const g = { ms: now - since, queued }
+        this.grants.unshift(g)
+        this.grantFns.forEach((fn) => fn(g))
         this.grants.length = Math.min(this.grants.length, GRANTS_KEPT)
         since = null
         this.render()
@@ -108,6 +111,12 @@ export class Dash {
       if (idle(s) && (requested || s.lastEnd === 'arm_failed')) since = null
     }
     return ptt.on('state', on)
+  }
+
+  /** 누름 → 허가가 잴 때마다 받는다(데모 화면이 같은 값을 보인다) — 돌려준 함수로 뗀다 */
+  onGrant(fn: (g: Grant) => void): () => void {
+    this.grantFns.add(fn)
+    return () => { this.grantFns.delete(fn) }
   }
 
   /** 방을 나가면 쌓은 값을 비운다 */

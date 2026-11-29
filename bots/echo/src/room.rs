@@ -1,0 +1,351 @@
+// author: kodeholic (powered by Claude)
+//! 에코 방 하나의 일생 — 들어가기 · 방문자 기다리기 · 되울리기 · 나가기.
+//! 되울림은 oxpeer 예제 `agent_echo --mode echo` 와 같은 API 길이다(받아 두기 → 화자가 놓으면 발언권 누르기 → 허가 사이에 되돌려 말하기 → 놓기).
+//! 다른 점: 받은 패킷의 RTP 시각 차로 간격을 되살린다(브라우저 무전 프로필은 DTX 라 침묵 구간의 패킷 간격이 20ms 가 아니다) ·
+//! 방문자가 나가면 · 끝내 안 오면 · 상한 시간이 차면 스스로 나간다.
+
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use bytes::Bytes;
+use oxpeer::{Client, Config, Duplex, Event, Events, Frames, Kind, LocalTrack, Media, OutFrame, TrackSpec};
+use serde::Serialize;
+
+/// 봇 한 프로세스가 지키는 시간 상한 — 기동 인자로 바꾼다
+#[derive(Clone, Copy, Debug)]
+pub struct Limits {
+    /// 들어간 뒤 방문자가 이 안에 안 오면 나간다
+    pub arrive: Duration,
+    /// 방문자가 나간 뒤(명단에서 빠진 뒤) 이만큼 지나도 안 돌아오면 나간다 — 잠깐 끊겼다 다시 붙는 것을 기다린다
+    pub grace: Duration,
+    /// 한 방에 머무는 최대 시간
+    pub max_stay: Duration,
+    /// 한 번에 받아 둘 발언 길이 상한(서버 발언 상한 30s 보다 조금 길게)
+    pub max_hold: Duration,
+}
+
+/// 앱 서버가 넘기는 입장 재료
+#[derive(Clone, Debug)]
+pub struct Ticket {
+    pub base: String,
+    pub room: String,
+    pub user: String,
+    pub token: String,
+}
+
+/// 제어 API `GET /rooms` 가 보이는 방 하나의 지금 값
+#[derive(Clone, Debug, Serialize)]
+pub struct Status {
+    pub room: String,
+    pub user: String,
+    pub phase: &'static str,
+    pub visitor: bool,
+    pub echoes: u32,
+    pub stay_ms: u64,
+    #[serde(skip)]
+    pub since: Instant,
+}
+
+pub type Board = Arc<Mutex<std::collections::BTreeMap<String, Status>>>;
+
+const OPUS_RATE_PER_MS: u32 = 48;
+const FRAME: Duration = Duration::from_millis(20);
+/// 되살린 패킷 간격의 상한 — 서버 T1(RTP 끊김 회수 4s)보다 충분히 짧게
+const MAX_GAP: Duration = Duration::from_millis(1_000);
+const PRESS_WAIT: Duration = Duration::from_secs(5);
+
+pub struct Live {
+    client: Client,
+    events: Events,
+    media: Media,
+    _frames: Frames,
+    track: LocalTrack,
+}
+
+/// 들어가서 반이중 오디오를 발행하기까지 — 끝나면 방이 봇을 안다(앱 서버는 이 뒤에 방문자에게 토큰을 준다)
+pub async fn enter(t: &Ticket) -> Result<Live, String> {
+    let (client, events, media, frames) = Client::create(Config::new(&t.base, &t.token)).map_err(|e| format!("create: {e}"))?;
+    let r = async {
+        client.connect().await.map_err(|e| format!("connect: {e}"))?;
+        client.join_speaking(&t.room).await.map_err(|e| format!("join: {e}"))?;
+        client.publish(&t.room, TrackSpec { kind: Kind::Audio, duplex: Duplex::Half, simulcast: false }).await.map_err(|e| format!("publish: {e}"))
+    }
+    .await;
+    match r {
+        Ok(track) => Ok(Live { client, events, media, _frames: frames, track }),
+        Err(e) => {
+            client.close().await;
+            Err(e)
+        }
+    }
+}
+
+fn set(board: &Board, room: &str, f: impl FnOnce(&mut Status)) {
+    if let Ok(mut b) = board.lock()
+        && let Some(s) = b.get_mut(room)
+    {
+        f(s);
+        s.stay_ms = s.since.elapsed().as_millis() as u64;
+    }
+}
+
+/// 들은 패킷 하나 — 페이로드와 RTP 시각(간격을 되살릴 재료)
+struct Heard {
+    ts: u32,
+    payload: Bytes,
+}
+
+/// 받은 패킷 간격을 RTP 시각 차로 되살린다 — 0 · 역행 · 지나친 공백은 한 프레임 · 상한으로
+fn gaps(heard: &[Heard]) -> Vec<Duration> {
+    let mut out = Vec::with_capacity(heard.len());
+    for (i, h) in heard.iter().enumerate() {
+        let d = match heard.get(i + 1) {
+            Some(n) => {
+                let ticks = n.ts.wrapping_sub(h.ts);
+                if ticks == 0 || ticks > u32::MAX / 2 { FRAME } else { Duration::from_millis(u64::from(ticks / OPUS_RATE_PER_MS)).clamp(FRAME, MAX_GAP) }
+            }
+            None => FRAME,
+        };
+        out.push(d);
+    }
+    out
+}
+
+/// 왜 나갔나 — 봇 로그 한 줄
+enum End {
+    NoVisitor,
+    VisitorLeft,
+    MaxStay,
+    Closed(String),
+    Forced(String),
+}
+
+impl std::fmt::Display for End {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            End::NoVisitor => f.write_str("방문자가 오지 않음"),
+            End::VisitorLeft => f.write_str("방문자가 나감"),
+            End::MaxStay => f.write_str("머묾 상한"),
+            End::Closed(why) => write!(f, "접속 닫힘({why})"),
+            End::Forced(cause) => write!(f, "퇴장당함({cause})"),
+        }
+    }
+}
+
+/// 방 하나의 지금 사정 — 사건 하나를 받아 다음을 정한다
+struct State {
+    me: String,
+    room: String,
+    lim: Limits,
+    board: Board,
+    seen: bool,
+    absent_since: Option<tokio::time::Instant>,
+    speaker: Option<String>,
+    heard: Vec<Heard>,
+    held: Duration,
+    echoes: u32,
+}
+
+/// 사건 하나의 결과 — 그대로 · 되울릴 차례 · 나가기
+enum Next {
+    Stay,
+    Echo(Vec<Heard>),
+    Leave(End),
+}
+
+impl State {
+    fn on_event(&mut self, e: Event) -> Next {
+        match e {
+            Event::Participants { room, participants } if room == self.room => {
+                let present = participants.iter().any(|m| m.user_id != self.me);
+                if present {
+                    self.seen = true;
+                    self.absent_since = None;
+                } else if self.absent_since.is_none() {
+                    self.absent_since = Some(tokio::time::Instant::now());
+                }
+                set(&self.board, &self.room, |s| {
+                    s.visitor = present;
+                    if s.phase == "waiting" && present {
+                        s.phase = "listening";
+                    }
+                });
+                Next::Stay
+            }
+            Event::Speaker { room, user_id } if room == self.room => {
+                let was = self.speaker.take();
+                self.speaker = user_id.filter(|u| *u != self.me);
+                if self.speaker.is_none() && was.is_some() && !self.heard.is_empty() {
+                    self.held = Duration::ZERO;
+                    return Next::Echo(std::mem::take(&mut self.heard));
+                }
+                Next::Stay
+            }
+            Event::Forced { room, cause } if room == self.room => Next::Leave(End::Forced(cause)),
+            Event::Left { room } if room == self.room => Next::Leave(End::Closed("left".into())),
+            Event::Closed { name, .. } => Next::Leave(End::Closed(name)),
+            Event::TokenRequired => Next::Leave(End::Closed("token".into())),
+            _ => Next::Stay,
+        }
+    }
+
+    /// 무전 슬롯 오디오(주인 없음)만 · 남이 말하는 동안만 · 출처가 남인 패킷만(출처 없는 서버 패딩은 담지 않는다)
+    fn on_media(&mut self, p: oxpeer::MediaPacket) {
+        let from_other = p.source.as_ref().is_some_and(|s| s.user_id.as_deref() != Some(self.me.as_str()));
+        if p.room != self.room || p.kind != "audio" || p.user_id.is_some() || self.speaker.is_none() || !from_other || self.held >= self.lim.max_hold {
+            return;
+        }
+        if let Some(last) = self.heard.last() {
+            let ticks = p.timestamp.wrapping_sub(last.ts);
+            if ticks < u32::MAX / 2 {
+                self.held += Duration::from_millis(u64::from(ticks / OPUS_RATE_PER_MS)).min(MAX_GAP);
+            }
+        }
+        self.heard.push(Heard { ts: p.timestamp, payload: p.payload });
+    }
+
+    /// 방문자를 기다리는 시한 — 처음엔 `arrive` · 한 번 왔다 나간 뒤엔 `grace`
+    fn timed_out(&self) -> Option<End> {
+        let since = self.absent_since?;
+        if self.seen { (since.elapsed() >= self.lim.grace).then_some(End::VisitorLeft) } else { (since.elapsed() >= self.lim.arrive).then_some(End::NoVisitor) }
+    }
+}
+
+/// 방 하나의 나머지 일생 — 끝나면 방을 나가고 접속을 닫고 게시판에서 지운다
+pub async fn run(t: Ticket, live: Live, lim: Limits, board: Board) {
+    let Live { client, mut events, mut media, _frames, track } = live;
+    let start = tokio::time::Instant::now();
+    let stay_end = start + lim.max_stay;
+    let mut st = State {
+        me: t.user.clone(),
+        room: t.room.clone(),
+        lim,
+        board: board.clone(),
+        seen: false,
+        absent_since: Some(start),
+        speaker: None,
+        heard: Vec::new(),
+        held: Duration::ZERO,
+        echoes: 0,
+    };
+    // 되울리는 동안(발언권을 기다리는 동안) 받은 다른 사건 — 버리지 않고 돌아와서 차례로 본다
+    let mut deferred: std::collections::VecDeque<Event> = std::collections::VecDeque::new();
+    let mut tick = tokio::time::interval(Duration::from_millis(500));
+    set(&board, &st.room, |s| s.phase = "waiting");
+    let end = 'life: loop {
+        let next = if let Some(e) = deferred.pop_front() {
+            st.on_event(e)
+        } else {
+            tokio::select! {
+                _ = tokio::time::sleep_until(stay_end) => Next::Leave(End::MaxStay),
+                _ = tick.tick() => st.timed_out().map_or(Next::Stay, Next::Leave),
+                e = events.next() => match e {
+                    Some(e) => st.on_event(e),
+                    None => Next::Leave(End::Closed("events".into())),
+                },
+                p = media.next() => match p {
+                    Some(p) => { st.on_media(p); Next::Stay }
+                    None => Next::Leave(End::Closed("media".into())),
+                },
+            }
+        };
+        match next {
+            Next::Stay => {}
+            Next::Leave(end) => break 'life end,
+            Next::Echo(packets) => {
+                set(&board, &st.room, |s| s.phase = "echoing");
+                let sent = echo_back(&client, &mut events, &mut deferred, &track, &st.room, &packets).await;
+                st.echoes += 1;
+                eprintln!("[echo-bot] {} 되울림 {} — 받은 {} · 보낸 {sent}", st.room, st.echoes, packets.len());
+                let n = st.echoes;
+                set(&board, &st.room, |s| {
+                    s.phase = "listening";
+                    s.echoes = n;
+                });
+            }
+        }
+    };
+    eprintln!("[echo-bot] {} 나감 — {end} · 되울림 {} · 머문 {} s", st.room, st.echoes, start.elapsed().as_secs());
+    track.unpublish();
+    let _ = tokio::time::timeout(Duration::from_secs(3), client.leave(&st.room)).await;
+    client.close().await;
+    if let Ok(mut b) = board.lock() {
+        b.remove(&st.room);
+    }
+}
+
+/// 누르고 허가를 기다려 받은 것을 그 간격대로 말하고 놓는다 — 보낸 패킷 수
+async fn echo_back(
+    client: &Client,
+    events: &mut Events,
+    deferred: &mut std::collections::VecDeque<Event>,
+    track: &LocalTrack,
+    room: &str,
+    packets: &[Heard],
+) -> usize {
+    if !press_and_wait(client, events, deferred, room).await {
+        let _ = client.ptt_release(room).await;
+        return 0;
+    }
+    let mut sent = 0usize;
+    for (h, d) in packets.iter().zip(gaps(packets)) {
+        if track.write(OutFrame { data: h.payload.clone(), duration: d, keyframe: true, audio_level: None }).await.is_err() {
+            break;
+        }
+        sent += 1;
+    }
+    // 송신 시계가 통에 쌓인 것을 다 내보낸 뒤 놓는다
+    track.drain().await;
+    let _ = client.ptt_release(room).await;
+    sent
+}
+
+/// 누르고 허가 · 거절 · 시한을 기다린다 — 그사이 온 발언권 밖 사건은 `deferred` 에 둔다
+async fn press_and_wait(client: &Client, events: &mut Events, deferred: &mut std::collections::VecDeque<Event>, room: &str) -> bool {
+    if client.ptt_press(room, 0).await.is_err() {
+        return false;
+    }
+    let deadline = tokio::time::sleep(PRESS_WAIT);
+    tokio::pin!(deadline);
+    loop {
+        tokio::select! {
+            _ = &mut deadline => return false,
+            e = events.next() => match e {
+                Some(Event::Ptt { room: r, event, .. }) if r == room => match event.as_str() {
+                    "granted" => return true,
+                    "denied" | "revoked" => return false,
+                    _ => {}
+                },
+                Some(e @ Event::Closed { .. }) => {
+                    deferred.push_back(e);
+                    return false;
+                }
+                Some(e) => deferred.push_back(e),
+                None => return false,
+            },
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn h(ts: u32) -> Heard {
+        Heard { ts, payload: Bytes::new() }
+    }
+
+    #[test]
+    fn gaps_follow_rtp_time_with_floor_and_cap() {
+        // 20ms · DTX 400ms · 같은 시각 · 역행 · 5초 공백 · 마지막
+        let g = gaps(&[h(0), h(960), h(960 + 19_200), h(960 + 19_200), h(100), h(100 + 240_000), h(100 + 240_000 + 960)]);
+        let ms: Vec<u128> = g.iter().map(Duration::as_millis).collect();
+        assert_eq!(ms, vec![20, 400, 20, 20, 1_000, 20, 20]);
+    }
+
+    #[test]
+    fn gaps_wrap_around_u32() {
+        let g = gaps(&[h(u32::MAX - 479), h(480)]);
+        assert_eq!(g[0], Duration::from_millis(20));
+    }
+}
