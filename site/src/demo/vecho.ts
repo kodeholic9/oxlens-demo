@@ -11,11 +11,13 @@
 //   Auto = 상한 없음(가장 높은 층까지 · SFU 가 대역을 보고 고른다) · h / m / l = 그 층을 상한으로.
 // · 보내는 쪽 rid 별 상태는 LocalTrack.getStats() 의 outbound-rtp(active · 해상도 · FPS · qualityLimitationReason), 받는 쪽은 RemoteTrack.getStats() 의 inbound-rtp.
 //   받는 영상이 어느 rid 인지는 받는 해상도를 보내는 rid 해상도와 맞대어 정한다(서버가 rid 를 알려 주지 않는다).
+// · 카메라 끄기 · 켜기 · 전환은 ./echocam.ts(임시 우회 — 시뮬캐스트 재발행 결함 · context 202611/20261129a §9)가 한다. 끄면 이 갈래(수신 클라이언트 · 칸)는 걷고 발행은 muted 로 남는다.
 // · 약한 폰 부담 — 진단 판이면 카메라를 켠 동안 영상 진단(../diag/video.ts: 보내는 층마다 1초 fps · qualityLimitationReason)을 남긴다.
 // 값은 SDK 공개 표면만 쓴다.
 import { createClient, OxLensError, type LocalTrack, type OxLensClient, type RemoteTrack, type Room } from '@oxlens/sdk'
 import { el } from '../chrome'
 import { CameraSwitch } from './camswitch'
+import type { EchoCamera } from './echocam'
 import { foreignClient } from '../diag/probe'
 import { startVideoDiag } from '../diag/video'
 import type { Joined } from './shell'
@@ -74,7 +76,7 @@ function videoFrame(caption: string): { box: HTMLElement; video: HTMLVideoElemen
 }
 
 /** 영상 갈래를 붙인다 — top 에 두 영상, below 에 층 표 · 층 고르기. 돌려준 함수가 카메라 · 수신 클라이언트를 다 정리한다 */
-export function videoEcho(j: Joined, place: { readonly top: HTMLElement; readonly below: HTMLElement }): () => Promise<void> {
+export function videoEcho(j: Joined, place: { readonly top: HTMLElement; readonly below: HTMLElement }, camera: EchoCamera): () => Promise<void> {
   const { client, ticket, userId, room, dash } = j
   const offs: (() => void)[] = []
   const err = el('p', 'error')
@@ -92,7 +94,7 @@ export function videoEcho(j: Joined, place: { readonly top: HTMLElement; readonl
   backView.wait.textContent = 'Waiting for the returned video…'
   back.append(el('h2', '', 'Returned video'), backView.box)
   // 카메라 전환(폰 전면 ↔ 후면) — 미리보기 위. 영상 에코는 두 영상을 그대로 견주므로 전면이어도 반전하지 않는다
-  const camSwitch = new CameraSwitch(client, () => cam, () => { if (cam) mineView.video.srcObject = new MediaStream([cam.mediaStreamTrack]) }, (text) => fail(text))
+  const camSwitch = new CameraSwitch(client, () => cam, () => { if (cam) mineView.video.srcObject = new MediaStream([cam.mediaStreamTrack]) }, (text) => fail(text), (id) => camera.switchTo(id))
   mineView.box.append(camSwitch.button)
   offs.push(() => camSwitch.dispose())
 
@@ -307,7 +309,8 @@ export function videoEcho(j: Joined, place: { readonly top: HTMLElement; readonl
   offs.push(() => clearInterval(timer))
   draw()
 
-  const deviceText = (e: unknown): string => (e instanceof OxLensError && e.category === 'device'
+  // 다시 켤 때는 데모가 장치를 직접 얻는다(./echocam.ts) — 브라우저 DOMException 도 장치 문제다
+  const deviceText = (e: unknown): string => ((e instanceof OxLensError && e.category === 'device') || e instanceof DOMException
     ? "Can't use the camera. Allow camera access for this site in your browser, then join again."
     : `Couldn't turn on the camera — ${e instanceof OxLensError ? e.name : String(e)}`)
 
@@ -318,7 +321,8 @@ export function videoEcho(j: Joined, place: { readonly top: HTMLElement; readonl
 
   const started = (async () => {
     try {
-      cam = await client.media.enableCamera({ simulcast: true })
+      // 처음엔 발행 · 다시 켤 때는 발행을 둔 채 새 장치 트랙을 얹는다(./echocam.ts 임시 우회)
+      cam = await camera.on()
       if (closed) return
       mineView.video.srcObject = new MediaStream([cam.mediaStreamTrack])
       mineView.wait.hidden = true
@@ -371,11 +375,10 @@ export function videoEcho(j: Joined, place: { readonly top: HTMLElement; readonl
     mineView.video.srcObject = null
     const c = rx
     const r = rxRoom
-    const t = cam
     rx = null; rxRoom = null; back1 = null; cam = null
-    // 카메라를 내리고(발행 끝) 받는 쪽은 방을 나가 닫는다 — 음성 에코는 그대로 이어진다
+    // 카메라는 발행을 둔 채 끄고(muted · 장치 놓음 — ./echocam.ts) 받는 쪽은 방을 나가 닫는다 — 음성 에코는 그대로 이어진다
     await Promise.all([
-      t ? t.stop().catch(() => undefined) : Promise.resolve(),
+      camera.off().catch(() => undefined),
       (r ? r.leave().catch(() => undefined) : Promise.resolve()).finally(() => c?.close().catch(() => undefined)),
     ])
   }

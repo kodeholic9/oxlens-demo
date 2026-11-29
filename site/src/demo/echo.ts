@@ -15,6 +15,7 @@ import { measureClip } from '../dash/clip'
 import { audioFrames, framing, noteTail } from '../diag/probe'
 import { mountDemo, type Joined } from './shell'
 import { TailHold } from './tail'
+import { EchoCamera } from './echocam'
 import { videoEcho } from './vecho'
 
 const RETURN_POLL_MS = 20
@@ -110,6 +111,8 @@ function echo(j: Joined): () => void {
   const camNote = el('p', 'muted echo-cam-note', 'Turn it on to watch your camera video return through the SFU, next to its simulcast layers.')
   camRow.append(camBtn, camNote)
   slot.append(vTop, box, camRow, vBelow)
+  // 카메라는 페이지 동안 하나 — 처음 켤 때 발행하고 끄고 켜기는 발행을 둔 채 장치만(./echocam.ts 임시 우회)
+  const camera = new EchoCamera(client)
   let video: (() => Promise<void>) | null = null
   let camBusy = false
   const drawCam = (): void => {
@@ -233,7 +236,7 @@ function echo(j: Joined): () => void {
   on(document, 'pointerdown', () => { void client.media.startAudio().catch(() => undefined) })
   on(camBtn, 'click', () => {
     if (camBusy) return
-    if (!video) { video = videoEcho(j, { top: vTop, below: vBelow }); drawCam(); return }
+    if (!video) { video = videoEcho(j, { top: vTop, below: vBelow }, camera); drawCam(); return }
     const stop = video
     video = null
     camBusy = true
@@ -278,7 +281,9 @@ function echo(j: Joined): () => void {
   drawCam()
 
   return () => {
-    if (video) { void video(); video = null }
+    const v = video
+    video = null
+    void (v ? v() : Promise.resolve()).finally(() => void camera.dispose())
     watch++
     if (pending) clearTimeout(pending.expire)
     timers.forEach((h) => clearTimeout(h))

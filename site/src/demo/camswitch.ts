@@ -46,8 +46,10 @@ export class CameraSwitch {
 
   /**
    * cam = 지금 카메라 트랙(없으면 null) · switched = 바꾼 뒤(미리보기를 새 트랙으로 다시 붙이는 곳) · fail = 화면에 보일 문구(null 이면 지움)
+   * switchTo = 장치 바꾸기를 데모가 직접 할 때(에코 — 트랙 주인이 external 이라 SDK switchDevice 가 듣지 않는다 · ./echocam.ts) · 없으면 SDK switchDevice
    */
-  constructor(private readonly client: OxLensClient, private readonly cam: () => LocalTrack | null, private readonly switched: () => void, private readonly fail: (text: string | null) => void) {
+  constructor(private readonly client: OxLensClient, private readonly cam: () => LocalTrack | null, private readonly switched: () => void, private readonly fail: (text: string | null) => void,
+    private readonly switchTo: ((deviceId: string) => Promise<void>) | null = null) {
     this.button.type = 'button'
     this.button.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true" width="20" height="20"><path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" d="M4 8h3l2-3h6l2 3h3v11H4z M9.5 13a2.5 2.5 0 0 1 4.6-1.3M14.5 13a2.5 2.5 0 0 1-4.6 1.3M14.6 10.3v1.5h-1.5M9.4 15.7v-1.5h1.5"/></svg><span class="cam-switch-text">Switch camera</span>'
     this.button.setAttribute('aria-label', 'Switch camera')
@@ -86,7 +88,8 @@ export class CameraSwitch {
     this.fail(null)
     this.draw()
     try {
-      try {
+      if (this.switchTo) await this.switchTo(target)
+      else try {
         await this.client.media.switchDevice('videoinput', target)
       } catch (e) {
         // 카메라 둘을 한꺼번에 못 여는 기기 — 지금 것을 먼저 놓고 다시

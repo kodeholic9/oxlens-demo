@@ -303,7 +303,8 @@ export class Dash {
     const c = this.client
     if (!c) return
     const acc: Uplink = { audioLost: 0, audioSent: 0, videoLost: 0, videoSent: 0 }
-    await Promise.all(c.media.tracks.map(async (t) => {
+    // 끈(muted) 트랙은 뺀다 — 에코는 카메라를 끄면 발행을 둔 채 muted 로 쉰다(demo/echocam.ts 임시 우회). 세면 영상 칸이 꺼진 뒤에도 남는다
+    await Promise.all(c.media.tracks.filter((t) => !t.muted).map(async (t) => {
       const report = await t.getStats().catch(() => null)
       report?.forEach((s: { type?: string; kind?: string; packetsSent?: number; packetsLost?: number }) => {
         const video = s.kind === 'video'
