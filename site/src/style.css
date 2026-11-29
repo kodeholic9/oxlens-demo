@@ -182,6 +182,31 @@ a.card:hover { border-color: var(--accent); }
 .q-dot.good { background: var(--good); opacity: 0.6; }
 .q-dot.poor { background: var(--warn); }
 .q-dot.lost { background: var(--bad); }
+/* 연결 표지 — Signaling · Media(● Connected · ◐ Reconnecting · ○ Disconnected). 좁은 화면은 띠 윗줄, 넓은 화면은 한 줄 맨 앞 */
+.dash-strip { flex-wrap: wrap; row-gap: 2px; padding-top: 4px; padding-bottom: 4px; }
+.conn { display: flex; gap: 10px; flex: 1 0 100%; white-space: nowrap; font-size: 0.75rem; }
+.conn-mark { display: inline-flex; align-items: baseline; gap: 3px; }
+.conn-s { font-weight: 700; color: var(--muted); }
+.conn-k { color: var(--muted); }
+.conn-v { font-weight: 600; }
+.conn-mark[data-level="up"] .conn-s { color: var(--good); }
+.conn-mark[data-level="partial"] .conn-s, .conn-mark[data-level="partial"] .conn-v { color: var(--warn); }
+.conn-mark[data-level="down"] .conn-s, .conn-mark[data-level="down"] .conn-v { color: var(--bad); }
+.conn-mark[data-level="up"] .conn-v { display: none; }
+@media (min-width: 720px) {
+  .conn { flex: none; }
+  .dash-strip { flex-wrap: nowrap; }
+}
+.conn-log { list-style: none; margin: 4px 0 16px; padding: 0; font-size: 0.78rem; max-height: 240px; overflow-y: auto; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); }
+.conn-ev { display: grid; grid-template-columns: auto 1fr; gap: 0 8px; padding: 4px 8px; border-top: 1px solid var(--line); }
+.conn-ev:first-child { border-top: 0; }
+.conn-t { color: var(--muted); }
+.conn-what { font-weight: 600; font-family: var(--font); overflow-wrap: anywhere; }
+.conn-detail { grid-column: 2; overflow-wrap: anywhere; }
+.conn-ev[data-kind="down"] .conn-what { color: var(--bad); }
+.conn-ev[data-kind="start"] .conn-what { color: var(--warn); }
+.conn-ev[data-kind="up"] .conn-what, .conn-ev[data-kind="flow"] .conn-what { color: var(--good); }
+.conn-log > li.muted { padding: 6px 8px; }
 
 /* 계기판 — 상세: 좁은 화면은 본문 아래로 흘러가는 절, 넓은 화면은 오른쪽 칸 */
 .dash-detail { margin: 24px 0 0; padding: 16px 0 0; border-top: 1px solid var(--line); scroll-margin-top: 8px; }

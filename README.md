@@ -251,6 +251,12 @@ cd bots/echo && cargo run --release
 
 기준이 없는 지표는 값만 두고 「표준 기준 없음」 — RTT · Jitter · Jitter buffer · Concealment · Bitrate · FPS · 받는 해상도 · Simulcast layers · Freezes. 입에서 귀까지(KPI 3)는 브라우저가 캡처 · 재생 시각을 주지 않아 재지 않는다.
 
+연결 상태(`src/dash/conn.ts`) — 재접속한 뒤 정상인지 보려고 둔다. 표준 합격 기준이 없어 판정 없이 값 · 사건만 둔다.
+
+- 띠 맨 앞 표지 둘: `Signaling` · `Media` — `●` 연결됨 · `◐` 다시 붙는 중 · `○` 끊김. 좁은 화면은 띠 윗줄, 넓은 화면(720px~)은 한 줄 맨 앞.
+- 상세 상태 표: Signaling(WebSocket) = `client.session.state`(사람 말 + 원값 괄호) · 재접속 횟수 · 마지막 재접속에 걸린 ms(이 화면이 `active` 를 벗어난 때부터 다시 `active` 까지) · Media = SFU 마다 `client.on('link')` 의 `state · rung · attempt · cause · since` · 복구 횟수와 걸린 ms · PC = 트랙 `getStats()` 의 transport `iceState · dtlsState` 와 고른 candidate-pair `state`(2pc 면 Publish · Subscribe 따로) · Room = `room.state · link · rebuilding` · 지난 1초 보낸 · 받은 RTP 패킷 수(음성 · 영상 따로)와 디코드한 받는 영상 프레임 수.
+- 연결 사건 시간줄(최근이 위 · 벽시계): Signaling connected · lost · reconnected(걸린 ms) · Media connected · 상태 바뀜 · recovered(걸린 ms) · Room 상태 · Session rebuilt · 복구 뒤 처음 패킷이 오간 1초 검사에 「Media flowing after recovery」(그때 받은 · 보낸 패킷 수) · 복구 전에 받는 영상을 디코드했으면 디코드가 다시 오른 검사에 「Video decoding after recovery」(패킷이 와도 키프레임이 없으면 영상은 멈춰 있으므로 따로 본다). 기다리는 동안 상태 표에 「waiting for media / video N s」. 음성무전 · 에코는 아무도 말하지 않으면 패킷이 없으니 말할 때 뜬다.
+
 그래프는 데모마다 하나 — 에코 = 말할 때마다 한 줄(길이 · 앞 · 끝 손실 · 접근 시간) · 음성무전 = 누를 때마다 접근 시간 막대(300 ms 선) · 화상회의 = 받는 영상 높이 · FPS 최근 60초(해상도가 바뀐 때 표시).
 
 값은 SDK 가 이미 주는 것만 쓴다 — `client.diagnostics.on('stats')` 의 서버별 `{ pub, sub, network }`(stats 주기 `createClient({ statsIntervalMs: 1000 })` 1초) · `client.session.quality` · `room.ptt` 사건 · `LocalTrack` · `RemoteTrack.getStats()`. Jitter · Jitter buffer · Concealment 는 그 1초에 패킷을 받은 줄만 센다(반이중 침묵을 메움으로 세지 않게).

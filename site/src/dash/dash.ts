@@ -11,10 +11,12 @@
 // 에코에서 카메라를 켜면(영상 갈래 · demo/vecho.ts) 클라이언트가 둘이다(보내는 쪽 = 틀의 client · 받는 쪽 = attachPeer). 영상 판정은 받는 쪽 끝에서 — 받는 쪽 inbound 와 보내는 쪽 remote-inbound 중 나쁜 쪽.
 //   받는 쪽 클라이언트도 방의 슬롯 오디오를 받지만(소리는 내지 않는다) 같은 되울림의 사본이라 음성 손실은 틀의 client 칸만 센다.
 //   띠는 핵심 셋 — 카메라가 꺼져 있으면 Access · Clipping · Loss, 켜면 Clipping · Voice loss · Video loss(Access · 받는 해상도 · 층은 상세에)
+// 연결 상태(./conn.ts) — 띠 맨 앞에 Signaling · Media 표지(● Connected · ◐ Reconnecting · ○ Disconnected), 상세에 상태 표와 연결 사건 시간줄(재접속 뒤 미디어가 다시 흐르는지까지). 표준 기준 없음.
 import type { OxLensClient, Ptt, PttState, Quality } from '@oxlens/sdk'
 import { el } from '../chrome'
 import { drawBars, drawChart } from './chart'
 import type { Clip } from './clip'
+import { ConnWatch, LEVEL_SIGN, LEVEL_TEXT, linkText, roomText, sessionText, type ConnLevel, type PcState } from './conn'
 import { ACCESS, CLIPPING, LATE_ENTRY, MARK_SIGN, MARK_TEXT, P95_MIN_SAMPLES, VIDEO_LOSS, VOICE_LOSS, p95, type Mark, type Standard } from './standards'
 import { derive, parseStats, type Sample, type ServerRaw } from './stats'
 
@@ -69,6 +71,13 @@ interface Item {
   readonly note?: string
 }
 
+/** 벽시계 시:분:초.십분의 일 — 로그와 맞대기 쉽게 */
+const clock = (t: number): string => {
+  const d = new Date(t)
+  const p = (n: number, w = 2): string => String(n).padStart(w, '0')
+  return `${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}.${Math.floor(d.getMilliseconds() / 100)}`
+}
+
 const fmt = (v: number | null, digits = 0, unit = ''): string => (v === null ? '—' : `${v.toFixed(digits)}${unit}`)
 
 function readOpen(): boolean {
@@ -115,6 +124,10 @@ export class Dash {
   private readonly graph = el('figure', 'dash-graph')
   private readonly other = el('dl', 'kv')
   private readonly note = el('p', 'dash-note muted')
+  private readonly connMarks = el('span', 'conn')
+  private readonly connState = el('dl', 'kv')
+  private readonly connLog = el('ol', 'conn-log mono')
+  private readonly conn = new ConnWatch(() => this.render())
   private readonly views = new Map<string, ServerView>()
   private readonly grants: Grant[] = []
   private readonly turns: Turn[] = []
@@ -133,7 +146,7 @@ export class Dash {
     this.detail.id = 'dash-detail'
     const chev = el('span', 'chev')
     chev.setAttribute('aria-hidden', 'true')
-    this.strip.append(this.dot, this.chips, chev)
+    this.strip.append(this.connMarks, this.dot, this.chips, chev)
     const head = el('div', 'dash-head')
     const close = el('button', 'dash-close', 'Hide')
     close.type = 'button'
@@ -142,7 +155,9 @@ export class Dash {
     const otherHead = el('h3', 'dash-other', 'Other measurements · no standard target')
     const refs = el('p', 'dash-refs muted')
     refs.textContent = 'Sources — 3GPP TS 22.179 V21.0.0 (MCPTT) §6.15 · ITU-T G.1010 (11/2001) Appendix I Table I.1'
-    this.detail.append(head, lede, this.checks, this.graph, otherHead, this.other, this.note, refs)
+    const connHead = el('h3', 'dash-other', 'Connection · no standard target')
+    const connCap = el('p', 'muted dash-note', 'Connection events, newest first. After a reconnect, "Media flowing after recovery" means packets were sent or received again.')
+    this.detail.append(head, lede, this.checks, this.graph, connHead, this.connState, connCap, this.connLog, otherHead, this.other, this.note, refs)
     this.detail.setAttribute('aria-label', 'Measurements')
     stripParent.prepend(this.strip)
     detailParent.append(this.detail)
@@ -166,6 +181,7 @@ export class Dash {
     this.quality = client.session.state === 'active' ? client.session.quality : null
     this.show(true)
     const offs = [
+      this.conn.attach(client),
       client.diagnostics.on('stats', (v) => { this.onStats(v, ''); void this.uplink() }),
       client.on('session', (s) => { this.quality = s.state === 'active' ? s.quality : null; this.render() }),
     ]
@@ -249,6 +265,7 @@ export class Dash {
     this.quality = null
     this.recvLayer = null
     this.client = null
+    this.conn.reset()
     this.show(false)
     this.render()
   }
@@ -380,6 +397,16 @@ export class Dash {
     const q = this.quality
     this.dot.className = `q-dot ${q ?? 'none'}`
     this.dot.title = q ? `Connection quality ${QUALITY[q]}` : 'Not connected'
+    const sig = this.conn.sigLevel()
+    const media = this.conn.mediaLevel()
+    const mark = (name: string, lv: ConnLevel): HTMLElement => {
+      const m = el('span', 'conn-mark')
+      m.dataset['level'] = lv
+      m.title = `${name} ${LEVEL_TEXT[lv]}`
+      m.append(el('span', 'conn-s', LEVEL_SIGN[lv]), el('span', 'conn-k', name), el('span', 'conn-v', LEVEL_TEXT[lv]))
+      return m
+    }
+    this.connMarks.replaceChildren(mark('Signaling', sig), mark('Media', media))
     const list = this.items()
     const top = list.slice(0, 3)
     this.chips.replaceChildren(...top.map((it) => {
@@ -389,11 +416,45 @@ export class Dash {
       if (MARK_SIGN[it.mark]) c.append(el('span', 'chip-s', MARK_SIGN[it.mark]))
       return c
     }))
-    this.strip.setAttribute('aria-label', `${q ? QUALITY[q] : 'Not connected'} · ${top.map((it) => `${it.short} ${it.shortValue} ${MARK_TEXT[it.mark]}`).join(' · ')} · ${this.open ? 'hide' : 'show'} measurements`)
+    this.strip.setAttribute('aria-label', `Signaling ${LEVEL_TEXT[sig]} · Media ${LEVEL_TEXT[media]} · ${q ? QUALITY[q] : 'Not connected'} · ${top.map((it) => `${it.short} ${it.shortValue} ${MARK_TEXT[it.mark]}`).join(' · ')} · ${this.open ? 'hide' : 'show'} measurements`)
     if (!this.open || this.detail.hidden) return
     this.renderChecks(list)
     this.renderGraph()
+    this.renderConn()
     this.renderOther()
+  }
+
+  /** 연결 상태 표 · 사건 시간줄 — 사람 말로 쓰고 SDK 원값은 괄호로 */
+  private renderConn(): void {
+    const c = this.conn
+    const rows: [string, string][] = []
+    const sig = c.sigState
+    rows.push(['Signaling (WebSocket)', sig ? `${sessionText(sig)} (${sig}${c.recovering ? ' · recovering' : ''}${c.sigReason ? ` · ${sig === 'active' ? 'last reason ' : ''}${c.sigReason}` : ''})` : '—'])
+    rows.push(['Reconnects', `${c.reconnects}${c.lastReconnectMs !== null ? ` · last took ${c.lastReconnectMs} ms` : ''}`])
+    if (!c.links.size) rows.push(['Media', 'Not connected yet'])
+    for (const [server, l] of c.links) {
+      const i = l.info
+      rows.push([`Media · ${server}`, `${linkText(i.state)} (${i.state} · rung ${i.rung} · attempt ${i.attempt}${i.cause ? ` · ${i.cause}` : ''}) · since ${clock(i.since)}`])
+      if (l.recoveries) rows.push([`Media recoveries · ${server}`, `${l.recoveries} · last took ${l.lastRecoveryMs ?? '—'} ms`])
+    }
+    const pc = (s: PcState | null): string => (s ? `ICE ${s.ice ?? '—'} · DTLS ${s.dtls ?? '—'} · pair ${s.pair ?? '—'}` : '—')
+    if (this.client?.session.pcMode === '1pc') rows.push(['Peer connection', pc(c.pub ?? c.sub)])
+    else rows.push(['Publish PC', pc(c.pub)], ['Subscribe PC', pc(c.sub)])
+    for (const r of c.roomRows()) rows.push([`Room · ${r.id}`, `${roomText(r.state)} (${r.state} · link ${r.link}${r.rebuilding ? ' · rebuilding' : ''})`])
+    const r = c.rate
+    const waiting = (t: number | null, what: string): string => (t !== null ? ` · waiting for ${what} ${((Date.now() - t) / 1000).toFixed(0)} s` : '')
+    rows.push(['Packets in (last 1 s)', `audio ${r.audioIn ?? '—'} · video ${r.videoIn ?? '—'}${waiting(c.waitingFlowSince, 'media')}`])
+    rows.push(['Packets out (last 1 s)', `audio ${r.audioOut ?? '—'} · video ${r.videoOut ?? '—'}`])
+    if (r.decoded !== null) rows.push(['Video frames decoded (last 1 s)', `${r.decoded}${waiting(c.waitingDecodeSince, 'video')}`])
+    this.connState.replaceChildren(...rows.flatMap(([k, v]) => [el('dt', '', k), el('dd', 'mono', v)]))
+    const items = [...c.events].reverse().map((e) => {
+      const li = el('li', 'conn-ev')
+      li.dataset['kind'] = e.kind
+      li.append(el('span', 'conn-t', clock(e.t)), el('span', 'conn-what', e.what))
+      if (e.detail) li.append(el('span', 'conn-detail muted', e.detail))
+      return li
+    })
+    this.connLog.replaceChildren(...(items.length ? items : [el('li', 'muted', 'No events yet')]))
   }
 
   private renderChecks(list: readonly Item[]): void {
