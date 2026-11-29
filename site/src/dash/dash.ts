@@ -7,7 +7,8 @@
 // 꼴(부장님 20261129 「계기판이 화면을 많이 차지해서 동작하면서 보기 어려움」):
 //   · 상태 띠 — 데모 칸 맨 위에 붙어 있는 한 줄(sticky). 그 데모의 핵심 판정 셋만. 흐름 안에 자리를 차지하므로 버튼 · 영상 · 입력칸을 덮지 않는다
 //   · 상세 — 띠를 누르면 펴진다. 좁은 화면은 페이지 아래로 흘러가는 절, 넓은 화면은 오른쪽 칸(덮지 않고 본문이 비켜선다)
-//   · 그래프 — 데모마다 뜻 있는 것만(에코 = 말할 때마다 한 줄 · 무전 = 누를 때마다 접근 시간 막대 · 회의 = 받는 해상도 · FPS 시간축)
+//   · 그래프 — 데모마다 뜻 있는 것만(에코 = 말할 때마다 한 줄 · 무전 = 누를 때마다 접근 시간 막대 · 회의 · 영상 에코 = 받는 해상도 · FPS 시간축)
+// 영상 에코는 클라이언트가 둘이다(보내는 쪽 = 틀의 client · 받는 쪽 = attachPeer). 판정은 받는 쪽 끝에서 — 받는 쪽 inbound 와 보내는 쪽 remote-inbound 중 나쁜 쪽.
 import type { OxLensClient, Ptt, PttState, Quality } from '@oxlens/sdk'
 import { el } from '../chrome'
 import { drawBars, drawChart } from './chart'
@@ -15,7 +16,7 @@ import type { Clip } from './clip'
 import { ACCESS, CLIPPING, LATE_ENTRY, MARK_SIGN, MARK_TEXT, P95_MIN_SAMPLES, VIDEO_LOSS, VOICE_LOSS, p95, type Mark, type Standard } from './standards'
 import { derive, parseStats, type Sample, type ServerRaw } from './stats'
 
-export type DashKind = 'echo' | 'ptt' | 'meet'
+export type DashKind = 'echo' | 'ptt' | 'meet' | 'video-echo'
 
 const WINDOW_MS = 60_000
 const KEEP_MS = WINDOW_MS + 5_000
@@ -24,6 +25,8 @@ const TURNS_SHOWN = 10
 const BARS_SHOWN = 20
 const OPEN_KEY = 'oxlens-demo.dash.open'
 const WIDE = '(min-width: 960px)'
+/** 두 번째(받는 쪽) 클라이언트의 서버별 칸 이름 앞붙임 */
+const PEER = 'rx:'
 
 const QUALITY: Record<Quality, string> = { excellent: 'Excellent', good: 'Good', poor: 'Poor', lost: 'Lost' }
 
@@ -118,6 +121,8 @@ export class Dash {
   private readonly up: Uplink = { audioLost: 0, audioSent: 0, videoLost: 0, videoSent: 0 }
   private client: OxLensClient | null = null
   private quality: Quality | null = null
+  /** 영상 에코 — 받는 영상이 보내는 쪽의 어느 rid 인지(페이지가 해상도로 맞춰 알려 준다) */
+  private recvLayer: string | null = null
   private open = readOpen()
 
   constructor(private readonly kind: DashKind, stripParent: HTMLElement, detailParent: HTMLElement) {
@@ -159,10 +164,26 @@ export class Dash {
     this.quality = client.session.state === 'active' ? client.session.quality : null
     this.show(true)
     const offs = [
-      client.diagnostics.on('stats', (v) => { this.onStats(v); void this.uplink() }),
+      client.diagnostics.on('stats', (v) => { this.onStats(v, ''); void this.uplink() }),
       client.on('session', (s) => { this.quality = s.state === 'active' ? s.quality : null; this.render() }),
     ]
     return () => { offs.forEach((off) => off()); if (this.client === client) this.client = null }
+  }
+
+  /** 같은 페이지의 두 번째 클라이언트(영상 에코의 받는 쪽) — 받는 지표만 더한다 · 품질 등급 · 보내는 쪽 손실은 틀의 client 것 */
+  attachPeer(client: OxLensClient): () => void {
+    const off = client.diagnostics.on('stats', (v) => this.onStats(v, PEER))
+    return () => {
+      off()
+      for (const k of [...this.views.keys()]) if (k.startsWith(PEER)) this.views.delete(k)
+    }
+  }
+
+  /** 받는 영상의 simulcast 층(rid) — 모르면 null */
+  noteLayer(rid: string | null): void {
+    if (rid === this.recvLayer) return
+    this.recvLayer = rid
+    this.render()
   }
 
   /**
@@ -224,6 +245,7 @@ export class Dash {
     this.late.length = 0
     Object.assign(this.up, { audioLost: 0, audioSent: 0, videoLost: 0, videoSent: 0 })
     this.quality = null
+    this.recvLayer = null
     this.client = null
     this.show(false)
     this.render()
@@ -241,11 +263,12 @@ export class Dash {
     if (open && reveal && !matchMedia(WIDE).matches) this.detail.scrollIntoView({ behavior: 'smooth', block: 'start' })
   }
 
-  private onStats(v: unknown): void {
+  private onStats(v: unknown, prefix: '' | typeof PEER): void {
     const now = Date.now()
     const raw = parseStats(v)
-    for (const server of [...this.views.keys()]) if (!raw.has(server)) this.views.delete(server)
-    for (const [server, cur] of raw) {
+    for (const k of [...this.views.keys()]) if (k.startsWith(PEER) === (prefix === PEER) && !raw.has(k.slice(prefix.length))) this.views.delete(k)
+    for (const [srv, cur] of raw) {
+      const server = prefix + srv
       const view = this.views.get(server) ?? { prev: null, prevT: null, samples: [] }
       view.samples.push(derive(now, cur, view.prev, view.prevT))
       while (view.samples.length && (view.samples[0]?.t ?? now) < now - KEEP_MS) view.samples.shift()
@@ -300,13 +323,19 @@ export class Dash {
     const h = maxOf((s) => s.recvH)
     const fps = maxOf((s) => s.fpsIn)
     const layers = last.map((s) => s.layers).find((x) => x !== null) ?? null
+    const received: Item = { label: 'Received video', short: 'Video', std: null, mark: 'none', value: h !== null ? `${fmt(w)}×${fmt(h)} · ${fmt(fps)} fps` : '—', shortValue: h !== null ? `${h}p ${fmt(fps)}fps` : '—' }
+    const sent: Item = { label: 'Simulcast layers (sent)', short: 'Layers', std: null, mark: 'none', value: layers ?? '—', shortValue: layers ?? '—' }
+    const freezes: Item = { label: 'Freezes (received video)', short: 'Freezes', std: null, mark: 'none', value: String(sum((s) => s.freezes)), shortValue: String(sum((s) => s.freezes)) }
+    if (this.kind === 'video-echo') {
+      const rl = this.recvLayer
+      return [
+        video(), received,
+        { label: 'Received simulcast layer', short: 'Layer', std: null, mark: 'none', value: rl ?? '—', shortValue: rl ?? '—' },
+        sent, freezes,
+      ]
+    }
     const v = { ...voice(), short: 'Voice loss' }
-    return [
-      v, video(),
-      { label: 'Received video', short: 'Video', std: null, mark: 'none', value: h !== null ? `${fmt(w)}×${fmt(h)} · ${fmt(fps)} fps` : '—', shortValue: h !== null ? `${h}p ${fmt(fps)}fps` : '—' },
-      { label: 'Simulcast layers (sent)', short: 'Layers', std: null, mark: 'none', value: layers ?? '—', shortValue: layers ?? '—' },
-      { label: 'Freezes (received video)', short: 'Freezes', std: null, mark: 'none', value: String(sum((s) => s.freezes)), shortValue: String(sum((s) => s.freezes)) },
-    ]
+    return [v, video(), received, sent, freezes]
   }
 
   /** 에코 말 앞뒤 손실 — 잰 것이 하나라도 손실이 있으면 미달(기준은 말마다 0 ms) */
@@ -413,7 +442,9 @@ export class Dash {
   /** 회의 — 받는 영상 높이(px) · FPS, 해상도가 바뀐 때 세로 표시(받는 simulcast 층이 바뀐 때) */
   private videoTimeline(): void {
     const now = Date.now()
-    const view = [...this.views.values()][0]
+    // 받는 영상이 든 칸(영상 에코는 받는 쪽 클라이언트의 칸) — 없으면 첫 칸
+    const all = [...this.views.values()]
+    const view = all.find((x) => x.samples.some((s) => s.recvH !== null)) ?? all[0]
     const samples = view?.samples ?? []
     const changes: number[] = []
     let prevH: number | null = null

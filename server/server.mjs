@@ -4,6 +4,7 @@
 // ★방 id 는 이 서버가 짓는다 — `<데모>-<코드>`. 데모 이름과 코드 글자를 여기서 거르므로 페이지가 임의의 방에 토큰을 받아 가지 못한다.
 // ★에코(방문자마다 방 하나)는 입장 때 방 + 에코 봇 하나를 붙인다 — 방을 만들고(수명 TTL 을 준다) · 봇 토큰(participant_type 2)을 발급해
 //   봇 프로세스(bots/echo · loopback 제어 HTTP)에 「이 방에 들어가라」를 부르고 · 봇이 들어간 뒤에 방문자 토큰을 낸다. 봇은 방문자가 나가면 스스로 나간다.
+// ★영상 에코(방문자마다 방 하나)는 봇 없이 같은 페이지가 두 번째 클라이언트(수신 전용 · `receiver-<코드>`)로 내 영상을 받는다 — 토큰을 둘 낸다.
 // ★음성무전 방에는 방 안의 누구든 에코 봇을 부를 수 있다(POST /bot) — 같은 봇 프로세스가 `echo-bot-p-<코드>` 신원으로 그 방에 든다(에코 방 봇 `echo-bot-<코드>` 와 안 겹치게).
 // ★채팅(화상회의) — 채팅 공간을 만드는 관리 입구가 서버에 아직 없다(연:CAND-CHAT-SPACE-ADMIN). 그래서 서버의 개발 · 시험 도구 chat_seed 로
 //   방 id 의 공간(space_id = room_id)을 만들고 들어오는 사람을 멤버로 넣는다(sdk-web examples/web/server.mjs 와 같은 길). OXLENS_CHAT_SEED ·
@@ -45,17 +46,20 @@ const HUB = new URL(BASE)
 const HUB_PATH = HUB.pathname.replace(/\/+$/, '')
 const CERTS = join(HERE, '.certs')
 
-const DEMOS = new Set(['echo', 'meet', 'ptt', 'kkt'])
-const PER_VISITOR = new Set(['echo'])
+const DEMOS = new Set(['echo', 'video-echo', 'meet', 'ptt', 'kkt'])
+const PER_VISITOR = new Set(['echo', 'video-echo'])
 const USER_ID = /^[\p{L}\p{N}_-]{1,24}$/u
 const CODE = /^[a-z0-9-]{1,32}$/
 const BOT_PREFIX = 'echo-bot-'
 const BOT_DEMOS = new Set(['ptt'])
+// 영상 에코의 수신 전용 참가자 — 같은 페이지가 두 번째 클라이언트로 든다(자기 트랙은 구독할 수 없다 · 연:TRK.C.any.mine_other). 방문자가 이 이름을 못 쓰게 막는다
+const RECEIVER_PREFIX = 'receiver-'
 // 방 수명(연:ROOM.op.ROOM_CREATE `unused_ttl_secs` · `departure_ttl_secs`) — 안 주면 서버 정책값(상용 기본 = 영구)이다.
 // 에코 방은 방문자 하나 + 봇 하나라 다 나가면 바로 거둔다. 봇이 먼저 들어가므로 unused 는 봇이 못 들어간 때의 몫이다.
 // 나눠 드는 방(음성무전 · 화상회의)은 초대받은 사람이 들어올 틈을 둔다 — 아무도 안 오면 120s, 다 나가면 30s 뒤 거둔다.
 const SHARED_TTL = { unused_ttl_secs: 120, departure_ttl_secs: 30 }
-const ROOM_TTL = { echo: { unused_ttl_secs: 30, departure_ttl_secs: 5 }, ptt: SHARED_TTL, meet: SHARED_TTL, kkt: SHARED_TTL }
+const VISITOR_TTL = { unused_ttl_secs: 30, departure_ttl_secs: 5 }
+const ROOM_TTL = { echo: VISITOR_TTL, 'video-echo': VISITOR_TTL, ptt: SHARED_TTL, meet: SHARED_TTL, kkt: SHARED_TTL }
 
 const MIME = {
   '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8',
@@ -165,7 +169,7 @@ async function issue(req, res) {
   let { code } = body
   if (typeof demo !== 'string' || !DEMOS.has(demo)) return json(res, 400, { error: 'demo' })
   if (typeof userId !== 'string' || !USER_ID.test(userId)) return json(res, 400, { error: 'userId' })
-  if (userId.startsWith(BOT_PREFIX)) return json(res, 400, { error: 'userId' })
+  if (userId.startsWith(BOT_PREFIX) || userId.startsWith(RECEIVER_PREFIX)) return json(res, 400, { error: 'userId' })
   const perVisitor = PER_VISITOR.has(demo)
   // 방문자마다 방 하나인 데모는 코드를 늘 여기서 짓는다 — 남의 에코 방 코드로 토큰을 받아 가지 못하게
   if (perVisitor) code = randomBytes(4).toString('hex')
@@ -174,15 +178,21 @@ async function issue(req, res) {
   // 토큰 재발급(tokenRequired)은 같은 방 코드로 다시 부른다 — 방 · 봇은 그대로 두고 토큰만 낸다
   const refresh = perVisitor && typeof body.code === 'string' && CODE.test(body.code) && body.refresh === true
   try {
+    // 영상 에코는 같은 방에 수신 전용 참가자 토큰을 하나 더 낸다(재발급 때도 둘 다)
+    const peerFor = async (c) => {
+      if (demo !== 'video-echo') return {}
+      const peerId = `${RECEIVER_PREFIX}${c}`
+      return { peer: { userId: peerId, token: await tokenFor(peerId) } }
+    }
     if (refresh) {
       const token = await tokenFor(userId)
-      return json(res, 200, { token, base: baseFor(req), roomId: `${demo}-${body.code}`, code: body.code, ...(DIAG_FILE ? { diag: true } : {}) })
+      return json(res, 200, { token, base: baseFor(req), roomId: `${demo}-${body.code}`, code: body.code, ...(await peerFor(body.code)), ...(DIAG_FILE ? { diag: true } : {}) })
     }
     const token = await tokenFor(userId)
     await createRoom(roomId, token, ROOM_TTL[demo])
     const bot = demo === 'echo' ? await summonEchoBot(roomId, `${BOT_PREFIX}${code}`) : undefined
     const chat = CHAT && CHAT_DEMOS.has(demo) ? await seedChat(roomId, userId) : false
-    return json(res, 200, { token, base: baseFor(req), roomId, code, ...(bot ? { bot } : {}), ...(chat ? { chat } : {}), ...(DIAG_FILE ? { diag: true } : {}) })
+    return json(res, 200, { token, base: baseFor(req), roomId, code, ...(bot ? { bot } : {}), ...(await peerFor(code)), ...(chat ? { chat } : {}), ...(DIAG_FILE ? { diag: true } : {}) })
   } catch (e) {
     if (e instanceof BotError) {
       console.warn(`[echo] ${roomId} 봇을 붙이지 못함 — ${e.message}`)

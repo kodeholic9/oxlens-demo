@@ -1,13 +1,13 @@
 # oxlens-demo
 
-OxLens 홈페이지 겸 데모 사이트. 홈 · 데모(음성 에코 · 음성무전 · 화상회의 · 쿵쿵따) · 게임(링크)를 한 사이트로 둔다.
+OxLens 홈페이지 겸 데모 사이트. 홈 · 데모(음성 에코 · 영상 에코 · 음성무전 · 화상회의 · 쿵쿵따) · 게임(링크)를 한 사이트로 둔다.
 
 ## 저장소 지도
 
 | 폴더 | 내용 |
 |---|---|
 | `site/` | 정적 페이지(TypeScript · 프레임워크 없음). `index.html` 홈 · `demo/` 데모 목록과 데모마다 한 페이지 · `play/` 게임 카드 목록. `src/catalog.ts` 가 데모 · 게임 목록의 단일 출처, `src/dash/` 가 모든 데모 공통의 성능 계기판(상태 띠 · 상세 · 공식 기준 판정) |
-| `server/` | 앱 서버 `server.mjs`(Node 18 이상 · 의존성 없음). 정적 파일 · `POST /token`(토큰 발급 · 방 만들기 · 에코 봇 붙이기 · 채팅 공간 마련) · `POST /bot`(음성무전 방에 에코 봇 부르기) · `--https`(폰용 · hub 접속점 중계). API 비밀은 여기에만 둔다 |
+| `server/` | 앱 서버 `server.mjs`(Node 18 이상 · 의존성 없음). 정적 파일 · `POST /token`(토큰 발급 · 방 만들기 · 에코 봇 붙이기 · 영상 에코 받는 쪽 토큰 · 채팅 공간 마련) · `POST /bot`(음성무전 방에 에코 봇 부르기) · `--https`(폰용 · hub 접속점 중계). API 비밀은 여기에만 둔다 |
 | `bots/echo/` | 음성 에코 봇(Rust · oxpeer). 한 프로세스가 여러 에코 방을 맡고 앱 서버가 loopback 제어 HTTP 로 부른다. oxpeer 가 AGPL-3.0-only 라 이 봇도 같다 |
 
 ## SDK 들여오기
@@ -166,7 +166,7 @@ cd bots/echo && cargo run --release
 
 ## 방과 토큰
 
-`POST /token { demo, userId, code? }` → `{ token, base, roomId, code, bot?, chat? }`. 방 id 는 앱 서버가 `<데모>-<코드>` 로 짓는다. 에코는 방문자마다 방 하나라 코드를 늘 앱 서버가 무작위로 짓고(받은 코드는 쓰지 않는다), 나머지 데모는 방 코드를 받는다. 데모 이름 · 이름 · 코드 글자는 앱 서버가 거른다. 토큰 재발급은 `{ demo, userId, code, refresh: true }` — 에코 방 · 봇은 그대로 두고 토큰만 낸다.
+`POST /token { demo, userId, code? }` → `{ token, base, roomId, code, bot?, peer?, chat? }`. 방 id 는 앱 서버가 `<데모>-<코드>` 로 짓는다. 에코 · 영상 에코는 방문자마다 방 하나라 코드를 늘 앱 서버가 무작위로 짓고(받은 코드는 쓰지 않는다), 나머지 데모는 방 코드를 받는다. 데모 이름 · 이름 · 코드 글자는 앱 서버가 거른다. 토큰 재발급은 `{ demo, userId, code, refresh: true }` — 에코 방 · 봇은 그대로 두고 토큰만 낸다. 영상 에코는 봇 없이 같은 페이지의 두 번째 클라이언트(수신 전용)가 내 영상을 받는다 — 자기 트랙은 구독할 수 없어서 앱 서버가 `peer: { userId: receiver-<코드>, token }` 을 같이 낸다(재발급 때도). `receiver-` 로 시작하는 이름은 방문자가 못 쓴다.
 
 에코 입장 차례: 방 만들기(수명 `unused_ttl_secs` 30 · `departure_ttl_secs` 5 — 안 주면 서버 정책값이고 상용 기본은 영구다) → 봇 토큰 발급(`echo-bot-<코드>` · participant_type 2) → 봇에 `POST /rooms` → 봇이 들어가 반이중 오디오를 발행한 뒤 방문자 토큰을 낸다. 봇을 못 붙이면 `503 { error: bot_unreachable | bot_failed | bot_busy }` 이고 페이지가 일반어로 알린다. `echo-bot-` 으로 시작하는 이름은 방문자가 쓰지 못한다.
 

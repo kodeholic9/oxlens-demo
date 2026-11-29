@@ -27,6 +27,8 @@ export interface Ticket {
   readonly chat?: boolean
   /** 로컬 판 실기 진단을 켰는가(앱 서버 OXLENS_DEMO_DIAG=1) — 켜면 오디오 계측을 POST /diag 로 보낸다 */
   readonly diag?: boolean
+  /** 영상 에코 — 같은 방에 드는 수신 전용 참가자(두 번째 클라이언트)의 신원 · 토큰 */
+  readonly peer?: { readonly userId: string; readonly token: string }
 }
 
 /** 들어간 방 위에 데모마다의 기능을 얹는 재료 — 돌려준 함수는 나갈 때 부른다 */
@@ -42,6 +44,8 @@ export interface Joined {
   readonly joinAt: number
   /** 진단 판에서 고른 마이크 처리(AEC · NS · AGC) — 마이크를 켤 때 이대로 넘긴다 · 진단 판이 아니면 없다(SDK 기본) */
   readonly capture?: { readonly echoCancellation: boolean; readonly noiseSuppression: boolean; readonly autoGainControl: boolean }
+  /** 같은 방 코드로 토큰을 다시 받는다(재발급) — 수신 전용 참가자처럼 이 틀 밖의 클라이언트가 tokenRequired 때 쓴다 */
+  renew(): Promise<Ticket>
 }
 
 export interface DemoHooks {
@@ -87,9 +91,12 @@ async function ticket(demo: DemoId, userId: string, code: string | null, refresh
     throw new Error(`토큰을 받지 못했습니다 — ${String(b['error'] ?? r.status)}`)
   }
   const bot = typeof b['bot'] === 'string' ? b['bot'] : undefined
+  const p = typeof b['peer'] === 'object' && b['peer'] !== null ? b['peer'] as Record<string, unknown> : null
+  const peer = p && typeof p['userId'] === 'string' && typeof p['token'] === 'string' ? { userId: p['userId'], token: p['token'] } : undefined
   return {
     token: String(b['token']), base: String(b['base']), roomId: String(b['roomId']), code: String(b['code']),
     ...(bot ? { bot } : {}), ...(b['chat'] === true ? { chat: true } : {}), ...(b['diag'] === true ? { diag: true } : {}),
+    ...(peer ? { peer } : {}),
   }
 }
 
@@ -234,8 +241,8 @@ export function mountDemo(id: DemoId, hooks: DemoHooks): void {
     drawRoster(r.participants, userId)
     offs.push(r.on('participants', (list) => drawRoster(list, userId)))
     offs.push(r.on('forced', (e) => { showError(`방에서 퇴장되었습니다 — ${e.cause}`); void close() }))
-    if (hooks.dash !== 'meet') offs.push(dash.watchPtt(r.ptt))
-    if (hooks.onJoined) offs.push(await hooks.onJoined({ client: c, room: r, userId, ticket: t, dash, slot, joinAt, ...(ab ? { capture: { echoCancellation: ab.aec, noiseSuppression: ab.ns, autoGainControl: ab.agc } } : {}) }))
+    if (hooks.dash === 'echo' || hooks.dash === 'ptt') offs.push(dash.watchPtt(r.ptt))
+    if (hooks.onJoined) offs.push(await hooks.onJoined({ client: c, room: r, userId, ticket: t, dash, slot, joinAt, renew: () => ticket(id, userId, t.code, demo.room === 'visitor'), ...(ab ? { capture: { echoCancellation: ab.aec, noiseSuppression: ab.ns, autoGainControl: ab.agc } } : {}) }))
   }
 
   form.addEventListener('submit', (ev) => {

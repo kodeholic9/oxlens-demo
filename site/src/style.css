@@ -355,3 +355,28 @@ a.card:hover { border-color: var(--accent); }
 .diag-ab legend { padding: 0 4px; }
 .enter .diag-ab-item { display: inline-flex; align-items: center; gap: 4px; min-height: 32px; }
 .enter .diag-ab-item input { width: auto; min-height: 0; }
+
+/* 영상 에코 — 좁으면 위아래, 데모 칸이 넓으면 나란히(계기판 상세가 오른쪽에 서도 칸 폭으로 가른다) */
+.vecho-host { container-type: inline-size; }
+.vecho { display: grid; grid-template-columns: minmax(0, 1fr); gap: 20px; margin: 0 0 16px; }
+@container (min-width: 600px) { .vecho { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+.vecho-side { min-width: 0; }
+.vecho-side h2 { margin: 0 0 8px; font-size: 1rem; }
+.vecho-sub { margin: 12px 0 4px; font-size: 0.8rem; font-weight: 600; color: var(--muted); }
+.vecho-frame { position: relative; aspect-ratio: 16 / 9; border-radius: 12px; overflow: hidden; background: #000; }
+/* 좌우 반전하지 않는다 — 두 영상을 그대로 견주고, 화면에 비친 글자 · 시계가 읽히게 */
+.vecho-frame video { width: 100%; height: 100%; object-fit: contain; display: block; }
+.vecho-wait { position: absolute; inset: 0; display: grid; place-items: center; padding: 8px; text-align: center; color: #c9ced8; font-size: 0.85rem; }
+.vecho-wait[hidden] { display: none; }
+.table-wrap { overflow-x: auto; overscroll-behavior-x: contain; }
+.layers { width: 100%; border-collapse: collapse; font-size: 0.78rem; white-space: nowrap; }
+.layers th { text-align: right; font-weight: 600; color: var(--muted); padding: 2px 4px; font-family: var(--font); }
+.layers td { text-align: right; padding: 3px 4px; border-top: 1px solid var(--line); }
+.layers th:first-child, .layers td:first-child { text-align: left; }
+.layers td.muted { text-align: left; white-space: normal; }
+.layers tr.now td { color: var(--accent); font-weight: 700; }
+.vecho-recv { margin: 0; }
+.caps { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; }
+.caps button { padding-left: 0; padding-right: 0; }
+.caps button[aria-checked="true"] { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); color: var(--accent); font-weight: 700; }
+.vecho-help { margin: 8px 0 0; font-size: 0.8rem; }
