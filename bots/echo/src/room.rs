@@ -118,6 +118,13 @@ const FRAME: Duration = Duration::from_millis(20);
 /// 되살린 패킷 간격의 상한 — 서버 T1(RTP 끊김 회수 4s)보다 충분히 짧게
 const MAX_GAP: Duration = Duration::from_millis(1_000);
 const PRESS_WAIT: Duration = Duration::from_secs(5);
+/// 되울림 끝에 붙이는 무음 프레임 — Opus 20ms CELT 무음(TOC 0xF8 · 0xFF 0xFE) 다섯 개.
+/// 까닭(실측 · 20261129 부장님 Android Chrome 판): 스트림이 말 도중 뚝 끊기면 듣는 쪽 NetEQ 가 마지막 소리를 늘여 메운다 — 끝난 뒤 1초 안에 소리 있는 메움 160~530ms(코맹맹이 꼬리).
+/// 무음으로 끝나면 메움도 무음이다. 선례: Discord 음성 봇 규약 「멈추기 전 무음 다섯 프레임(0xF8 0xFF 0xFE) — 원치 않는 Opus 보간을 막는다」
+const TAIL_SILENCE: [u8; 3] = [0xF8, 0xFF, 0xFE];
+pub const TAIL_SILENCE_FRAMES: usize = 5;
+/// RFC 6464 음량 — 127 = 무음
+const SILENT_LEVEL: u8 = 127;
 
 pub struct Live {
     client: Client,
@@ -411,6 +418,12 @@ async fn echo_back(
             break;
         }
         sent += 1;
+    }
+    for _ in 0..TAIL_SILENCE_FRAMES {
+        let f = OutFrame { data: Bytes::from_static(&TAIL_SILENCE), duration: FRAME, keyframe: true, audio_level: Some(SILENT_LEVEL) };
+        if track.write(f).await.is_err() {
+            break;
+        }
     }
     // 송신 시계가 통에 쌓인 것을 다 내보낸 뒤 놓는다
     let t = Instant::now();

@@ -23,6 +23,7 @@ interface Tap {
   readonly dir: 'tx' | 'rx'
   readonly x: RTCRtpSender | RTCRtpReceiver
   readonly frames: Frame[]
+  readonly pc: RTCPeerConnection | null
   /** 통과 변환을 걸었나 — 못 걸었으면(지원 없음 · 이미 다른 변환) frames 는 비고 getStats 만 잰다 */
   readonly framed: boolean
 }
@@ -59,19 +60,25 @@ const WORKER = `onrtctransform = (e) => {
 }`
 
 const now = (): number => performance.timeOrigin + performance.now()
+
+/** 말끝 이어 보내기(demo/tail.ts)의 마지막 결과 — 다음 tx 기록에 싣는다 */
+let lastTail: { extraMs: number; reason: string } | null = null
+export function noteTail(r: { extraMs: number; reason: string }): void {
+  lastTail = r
+}
 const taps: Tap[] = []
 const pcs: RTCPeerConnection[] = []
 let worker: Worker | null = null
 let installed = false
 
-function tap(x: RTCRtpSender | RTCRtpReceiver, dir: 'tx' | 'rx'): void {
+function tap(x: RTCRtpSender | RTCRtpReceiver, dir: 'tx' | 'rx', pc: RTCPeerConnection | null = null): void {
   if (taps.some((t) => t.x === x)) return
   // 이미 변환이 걸렸으면(다른 계측 · 시험 하네스) 건드리지 않는다 — 덮으면 그쪽 계측이 끊긴다
   let framed = false
   if (worker && !x.transform) {
     try { x.transform = new RTCRtpScriptTransform(worker, { id: taps.length }); framed = true } catch { /* 못 걸었다 — getStats 만 */ }
   }
-  taps.push({ id: taps.length, dir, x, frames: [], framed })
+  taps.push({ id: taps.length, dir, x, frames: [], pc, framed })
 }
 
 /** 이 기기에서 쓸 수 있는 것 — 진단 기록 첫 줄(device)에 싣는다 */
@@ -106,13 +113,13 @@ export function installTap(): void {
     const addTransceiver = pc.addTransceiver.bind(pc)
     pc.addTransceiver = ((...x: Parameters<RTCPeerConnection['addTransceiver']>) => {
       const tr = addTransceiver(...x)
-      tap(tr.sender, 'tx')
-      tap(tr.receiver, 'rx')
+      tap(tr.sender, 'tx', pc)
+      tap(tr.receiver, 'rx', pc)
       return tr
     }) as RTCPeerConnection['addTransceiver']
     const addTrack = pc.addTrack.bind(pc)
-    pc.addTrack = ((...x: Parameters<RTCPeerConnection['addTrack']>) => { const s = addTrack(...x); tap(s, 'tx'); return s }) as RTCPeerConnection['addTrack']
-    pc.addEventListener('track', (ev) => tap(ev.receiver, 'rx'))
+    pc.addTrack = ((...x: Parameters<RTCPeerConnection['addTrack']>) => { const s = addTrack(...x); tap(s, 'tx', pc); return s }) as RTCPeerConnection['addTrack']
+    pc.addEventListener('track', (ev) => tap(ev.receiver, 'rx', pc))
     return pc
   } as unknown as typeof RTCPeerConnection
   Wrapped.prototype = Orig.prototype
@@ -123,9 +130,10 @@ export function installTap(): void {
 function audioReceivers(): Tap[] {
   for (const pc of pcs) {
     if (pc.connectionState === 'closed') continue
-    for (const r of pc.getReceivers()) tap(r, 'rx')
+    for (const r of pc.getReceivers()) tap(r, 'rx', pc)
   }
-  return taps.filter((t) => t.dir === 'rx' && (t.x as RTCRtpReceiver).track?.kind === 'audio')
+  // ★닫힌 연결(나갔다 다시 들어온 앞 판)의 줄은 빼고 고른다 — 20261129 부장님 판 둘째 · 넷째 입장의 rx 가 비었던 까닭
+  return taps.filter((t) => t.dir === 'rx' && (t.x as RTCRtpReceiver).track?.kind === 'audio' && t.pc?.connectionState !== 'closed' && t.pc?.signalingState !== 'closed')
 }
 
 let missingFields: string[] | null = null
@@ -283,7 +291,8 @@ export function startDiag(o: { client: OxLensClient; room: Room; userId: string;
       txFrom = null
       const all = taps.filter((t) => t.dir === 'tx').flatMap((t) => t.frames.filter((f) => f.at >= from && f.at <= to + 300))
       // 송신 변환은 인코더 출력을 다 본다 — DTX 동안의 0 바이트 프레임은 망에 나가지 않으므로 따로 센다
-      lastTx = { ms: Math.round(to - from), frames: framesSummary(all.filter((f) => f.bytes > 0)), dtxFrames: all.filter((f) => f.bytes === 0).length }
+      lastTx = { ms: Math.round(to - from), frames: framesSummary(all.filter((f) => f.bytes > 0)), dtxFrames: all.filter((f) => f.bytes === 0).length, tail: lastTail }
+      lastTail = null
       post({ kind: 'tx', demo, room: room.id, user: userId, session, at: Date.now(), talk: lastTx, mic: micSettings() })
     }
   })

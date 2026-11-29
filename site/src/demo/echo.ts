@@ -8,7 +8,9 @@
 // 값은 SDK 공개 표면만 쓴다(room.ptt 의 state · speaker 사건 · RemoteTrack.getStats).
 import { OxLensError, type PttState, type RemoteTrack } from '@oxlens/sdk'
 import { el } from '../chrome'
+import { noteTail } from '../diag/probe'
 import { mountDemo, type Joined } from './shell'
+import { TailHold } from './tail'
 
 const RETURN_POLL_MS = 20
 const RETURN_GIVE_UP_MS = 15_000
@@ -85,6 +87,8 @@ function echo(j: Joined): () => void {
   let ready = false
   let speaker: string | null = null
   let holding = false
+  // 손을 뗀 뒤 말끝까지 더 보내고 놓는다(./tail.ts — 실측 근거는 그 머리)
+  const tail = new TailHold(() => client.media.tracks.find((t) => t.kind === 'audio')?.mediaStreamTrack ?? null)
   let watch = 0
   let botHere = ticket.bot === undefined || room.participants.some((p) => p.userId === ticket.bot)
   let ended = false
@@ -131,17 +135,28 @@ function echo(j: Joined): () => void {
 
   const down = (): void => {
     void client.media.startAudio().catch(() => undefined)
+    // 말끝을 이어 보내는 동안 다시 눌렀다 — 놓지 않고 그대로 이어 말한다
+    if (tail.hanging) { tail.cancel(); holding = true; return }
     if (!ready || view === 'echoing' || holding) return
     holding = true
     watch++
     fail(null)
+    tail.start()
     ptt.press({ source: 'user' }).catch((e: unknown) => { if (e instanceof OxLensError) fail(`말하기를 시작하지 못했습니다 — ${e.name}`) })
   }
   const up = (): void => {
     if (!holding) return
     holding = false
-    if (ptt.state.phase === 'has_permission') void watchReturn(performance.now())
-    void ptt.release().catch(() => undefined)
+    // 허가 전이면(아직 말을 못 했다) 곧바로 놓는다
+    if (ptt.state.phase !== 'has_permission') { void ptt.release().catch(() => undefined); return }
+    const liftedAt = performance.now()
+    void tail.finish().then((r) => {
+      noteTail(r)
+      if (r.reason === 'canceled') return
+      // 「목소리가 돌아오기까지」는 손을 뗀 때부터 잰다 — 사람이 느끼는 시점(이어 보낸 시간이 들어간다)
+      void watchReturn(liftedAt)
+      void ptt.release().catch(() => undefined)
+    })
   }
 
   const on = <K extends keyof HTMLElementEventMap>(t: EventTarget, name: K, fn: (e: HTMLElementEventMap[K]) => void): void => {
@@ -188,6 +203,7 @@ function echo(j: Joined): () => void {
 
   return () => {
     watch++
+    tail.close()
     offs.forEach((off) => off())
   }
 }
