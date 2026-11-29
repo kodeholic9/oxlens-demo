@@ -3,8 +3,13 @@
 // 받는 영상은 RemoteTrack.attach(video) 로 붙인다 — 줄(mid)이 바뀌어 mediaStreamTrack 이 갈리면 SDK 가 다시 붙인다(SDK:RULE-PUB-DUPLEX-SWITCH 「상대가 보는 것」).
 // 칸 모양은 원본 모양을 따른다(video 의 videoWidth/videoHeight · resize 사건 — 폰을 돌리면 같이 바뀐다). 세로 원본을 가로 칸에 잘라 채우면 가운데 4 할만 보이고
 // 2 배 넘게 확대돼 화질이 뭉개져 보였다(20261129 폰 → PC). 칸 안은 contain — 높이 상한에 걸려도 자르지 않고 남는 곳은 비운다.
+// ★화면 밖 칸 — SDK adaptiveStream 은 안 보이는 칸을 paused 로 요청하고, 서버는 paused 트랙의 줄을 내리며(연:RULE-SUB-FILL 「줄을 원하는 트랙 = paused:false」),
+//   SDK 는 줄을 잃은 핸들을 끝낸다(ended · SDK 정의서 §10 정체성 표 — 요소 관찰도 같이 끝난다). 그러면 다시 받자고 할 쪽이 없어 칸이 굳는다(20261129 늦게 든 폰의 셋째 칸).
+//   그래서 trackUnreachable 로 온 「있는데 지금 안 받는 영상」은 칸(크기 · 자리)을 남겨 「영상 불러오는 중」으로 두고, 칸을 이 파일의 IntersectionObserver 로 보다가
+//   보이면 그 트랙의 마지막 핸들로 setLayer({ paused: false }) 를 요청한다 — 서버가 줄을 다시 주면 새 핸들이 track 으로 오고 attach 가 SDK 관찰을 다시 건다.
+//   「카메라 꺼짐」은 상대가 끈 것(muted)이거나 영상 트랙이 아예 없을 때만이다.
 // 내 영상은 LocalTrack.mediaStreamTrack 을 그대로 비춘다(소리 없음). 좌우 반전은 전면(또는 방향을 모르는) 카메라일 때만 — 후면 카메라는 반전하지 않는다(업계 관례).
-import type { LocalTrack, RemoteTrack, Room } from '@oxlens/sdk'
+import type { LocalTrack, RemoteInfo, RemoteTrack, Room } from '@oxlens/sdk'
 import { el } from '../chrome'
 import { currentFacing } from './camswitch'
 
@@ -16,7 +21,20 @@ interface Tile {
   remote: RemoteTrack | null
   videoOff: boolean
   micOff: boolean
+  /** 있는데 지금 안 받는 영상(줄 없음) — 보이면 이 핸들로 다시 받자고 한다 */
+  waking: RemoteTrack | null
+  /** 마지막으로 본 원본 모양 — 불러오는 동안 칸 모양을 유지한다 */
+  ar: string | null
+  visible: boolean
+  /** 보이는 동안 다시 받자고 한 횟수 — 넘으면 트랙이 그사이 내려간 것으로 보고 「영상 없음」(끝난 핸들에는 더 올 사건이 없다) */
+  wakes: number
+  lost: boolean
+  /** 기다리는 트랙을 상대가 껐다(끝난 핸들에도 muted 는 온다) — 「카메라 꺼짐」으로 보이고 기다림은 그대로 */
+  wakingMuted: boolean
 }
+
+const WAKE_RETRY_MS = 3000
+const WAKE_TRIES = 4
 
 export class Tiles {
   readonly root = el('div', 'tiles')
@@ -24,6 +42,16 @@ export class Tiles {
   private readonly watched = new Set<string>()
   private readonly offs: (() => void)[] = []
   private localAction: HTMLElement | null = null
+  /** track_id → 마지막 핸들(끝난 것 포함) — trackUnreachable 은 정체만 싣는다 */
+  private readonly handles = new Map<string, RemoteTrack>()
+  /** 끝난 핸들 — 그 뒤에도 SDK 가 같은 핸들에 muted 를 내므로 살아 있는 트랙으로 붙이지 않는다 */
+  private readonly dead = new WeakSet<RemoteTrack>()
+  /** 사람마다 마지막 원본 모양 — 칸을 지웠다 다시 지어도(음성무전 줄) 같은 모양으로 시작한다 */
+  private readonly lastAr = new Map<string, string>()
+  private readonly io: IntersectionObserver | null = typeof IntersectionObserver === 'function'
+    ? new IntersectionObserver((es) => { for (const e of es) this.onSeen(e.target as HTMLElement, e.isIntersecting) })
+    : null
+  private wakeTimer: ReturnType<typeof setInterval> | null = null
 
   /** keepEmpty = 영상이 없어도 사람 칸을 둔다(화상회의) · strip = 작은 칸을 가로 한 줄로(음성무전 — PTT 버튼이 화면 밖으로 밀리지 않게) */
   constructor(private readonly me: string, private readonly opts: { keepEmpty: boolean; strip?: boolean }) {
@@ -36,13 +64,15 @@ export class Tiles {
     const take = (t: RemoteTrack): void => {
       if (t.type !== 'individual' || this.watched.has(t.id)) return
       this.watched.add(t.id)
+      this.handles.set(t.id, t)
       const sync = (): void => { this.syncRemote(t); onChange() }
-      this.offs.push(t.on('active', sync), t.on('muted', sync), t.on('ended', () => { this.watched.delete(t.id); this.dropRemote(t); onChange() }))
+      this.offs.push(t.on('active', sync), t.on('muted', sync), t.on('ended', () => { this.dead.add(t); this.watched.delete(t.id); this.dropRemote(t); onChange() }))
       sync()
     }
     if (this.opts.keepEmpty) for (const p of room.participants) if (p.participantType !== 'bot') this.tile(p.userId)
     room.tracks.forEach(take)
     this.offs.push(room.on('track', take))
+    this.offs.push(room.on('trackUnreachable', (info) => { this.unreachable(info); onChange() }))
     this.offs.push(room.on('participants', (list) => {
       // 나간 사람의 칸은 거둔다(트랙 ended 가 먼저 오지 않는 경우까지)
       const here = new Set(list.map((p) => p.userId))
@@ -87,6 +117,8 @@ export class Tiles {
   get showing(): number { return [...this.tiles.values()].filter((t) => !t.videoOff).length }
 
   dispose(): void {
+    this.io?.disconnect()
+    if (this.wakeTimer) { clearInterval(this.wakeTimer); this.wakeTimer = null }
     this.offs.forEach((off) => off())
     this.offs.length = 0
     for (const id of [...this.tiles.keys()]) this.remove(id)
@@ -96,6 +128,11 @@ export class Tiles {
   private syncRemote(t: RemoteTrack): void {
     const id = t.userId
     if (!id || id === this.me) return
+    if (this.dead.has(t)) {
+      const w = this.tiles.get(id)
+      if (w && w.waking === t) { w.wakingMuted = t.muted === true; this.paint(w) }
+      return
+    }
     if (t.kind === 'audio') {
       if (this.opts.keepEmpty) this.tile(id)
       this.setMicOff(id, !t.active || t.muted === true)
@@ -103,6 +140,10 @@ export class Tiles {
     }
     if (!t.active) { this.dropRemote(t); return }
     const tile = this.tile(id)
+    tile.waking = null
+    tile.wakes = 0
+    tile.lost = false
+    tile.wakingMuted = false
     if (tile.remote !== t) {
       tile.remote?.detach(tile.video)
       tile.remote = t
@@ -124,6 +165,45 @@ export class Tiles {
     else this.remove(id)
   }
 
+  /** 있는데 지금 안 받는 영상 — 칸을 남기고 「영상 불러오는 중」 · 보이면 다시 받자고 한다 */
+  private unreachable(info: RemoteInfo): void {
+    if (info.kind !== 'video' || info.type !== 'individual' || !info.userId || info.userId === this.me) return
+    const h = this.handles.get(info.id)
+    if (!h) return
+    const tile = this.tile(info.userId)
+    if (tile.remote && tile.remote !== h) return
+    tile.remote = null
+    tile.waking = h
+    tile.wakes = 0
+    tile.lost = false
+    tile.wakingMuted = h.muted === true
+    tile.videoOff = false
+    this.paint(tile)
+    if (tile.visible) this.wake(tile)
+    this.wakeTimer ??= setInterval(() => { for (const t of this.tiles.values()) if (t.waking && t.visible) this.wake(t) }, WAKE_RETRY_MS)
+  }
+
+  private onSeen(box: HTMLElement, visible: boolean): void {
+    const t = [...this.tiles.values()].find((x) => x.box === box)
+    if (!t) return
+    t.visible = visible
+    if (visible && t.waking) this.wake(t)
+  }
+
+  private wake(t: Tile): void {
+    if (!t.waking) return
+    if (++t.wakes > WAKE_TRIES) {
+      const id = t.box.dataset['user'] ?? ''
+      t.waking = null
+      t.videoOff = true
+      t.lost = true
+      if (this.opts.keepEmpty) this.paint(t)
+      else this.remove(id)
+      return
+    }
+    t.waking.setLayer({ paused: false }).catch(() => undefined)
+  }
+
   private tile(userId: string): Tile {
     const have = this.tiles.get(userId)
     if (have) return have
@@ -140,7 +220,8 @@ export class Tiles {
     const badges = el('span', 'tile-badges')
     cap.append(el('span', 'tile-name', userId === this.me ? `${userId} (나)` : userId), badges)
     box.append(video, face, cap)
-    const t: Tile = { box, video, face, badges, remote: null, videoOff: true, micOff: false }
+    const t: Tile = { box, video, face, badges, remote: null, videoOff: true, micOff: false, waking: null, ar: this.lastAr.get(userId) ?? null, visible: false, wakes: 0, lost: false, wakingMuted: false }
+    this.io?.observe(box)
     const shape = (): void => this.shape(t)
     video.addEventListener('loadedmetadata', shape)
     video.addEventListener('resize', shape)
@@ -155,6 +236,7 @@ export class Tiles {
   private remove(userId: string): void {
     const t = this.tiles.get(userId)
     if (!t) return
+    this.io?.unobserve(t.box)
     t.remote?.detach(t.video)
     t.video.srcObject = null
     t.box.remove()
@@ -162,26 +244,32 @@ export class Tiles {
     this.root.dataset['count'] = String(this.tiles.size)
   }
 
-  /** 원본 모양을 칸에 — 영상이 꺼져 있으면 기본 모양으로 돌린다 */
+  /** 원본 모양을 칸에 — 그림이 없는 동안(꺼짐 · 다시 받는 중)은 마지막 모양을 그대로 둬 자리가 출렁이지 않게 한다. 한 번도 그림이 없었으면 기본 모양 */
   private shape(t: Tile): void {
     const w = t.video.videoWidth, h = t.video.videoHeight
-    if (t.videoOff || !w || !h) {
-      t.box.style.removeProperty('--ar')
-      delete t.box.dataset['shape']
-      return
+    if (!t.videoOff && t.waking === null && w && h) {
+      t.ar = `${w} / ${h}`
+      this.lastAr.set(t.box.dataset['user'] ?? '', t.ar)
     }
-    t.box.style.setProperty('--ar', `${w} / ${h}`)
-    t.box.dataset['shape'] = h > w ? 'portrait' : 'landscape'
+    if (t.ar) {
+      t.box.style.setProperty('--ar', t.ar)
+      const [aw, ah] = t.ar.split('/').map(Number)
+      t.box.dataset['shape'] = (ah ?? 0) > (aw ?? 0) ? 'portrait' : 'landscape'
+    } else { t.box.style.removeProperty('--ar'); delete t.box.dataset['shape'] }
   }
 
   private paint(t: Tile): void {
-    t.box.dataset['video'] = t.videoOff ? 'off' : 'on'
+    const off = t.videoOff || (t.waking !== null && t.wakingMuted)
+    const loading = t.waking !== null && !off
+    t.box.dataset['video'] = loading ? 'loading' : off ? 'off' : 'on'
     this.shape(t)
-    t.face.hidden = !t.videoOff
-    t.video.hidden = t.videoOff
+    t.face.hidden = !off && !loading
+    t.video.hidden = off
     const b: string[] = []
     if (t.micOff) b.push('마이크 꺼짐')
-    if (t.videoOff && this.opts.keepEmpty) b.push('카메라 꺼짐')
+    if (off && this.opts.keepEmpty) b.push(t.lost ? '영상 없음' : '카메라 꺼짐')
     t.badges.textContent = b.join(' · ')
+    t.box.dataset['note'] = loading ? '영상 불러오는 중' : ''
+    t.box.dataset['track'] = t.remote?.id ?? t.waking?.id ?? ''
   }
 }
