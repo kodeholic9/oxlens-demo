@@ -3,9 +3,13 @@
 import './style.css'
 import logo from './img/logo-sm.webp'
 
+/** 연락처 — 부장님 20261129 「kodeholic99@gmail.com 으로 하면 되는데」. 머리 막대 · 홈 Contact 절이 같이 쓴다 */
+export const CONTACT_EMAIL = 'kodeholic99@gmail.com'
+
 const NAV: readonly { readonly href: string; readonly label: string; readonly match: (p: string) => boolean }[] = [
   { href: '/demo/', label: 'Demos', match: (p) => p.startsWith('/demo') },
   { href: '/play/', label: 'Games', match: (p) => p.startsWith('/play') },
+  { href: `mailto:${CONTACT_EMAIL}`, label: 'Contact', match: () => false },
 ]
 
 export function mountChrome(): void {

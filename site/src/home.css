@@ -173,6 +173,10 @@
 .h-points strong { color: var(--ink); }
 .h-points .h-mono { color: var(--muted); }
 
+.h-contact .h-head { margin-bottom: 12px; }
+.h-contact p { margin: 0 0 12px; }
+.h-mail { color: var(--o-cyan); font-family: var(--mono); font-size: 1.05rem; font-weight: 600; overflow-wrap: anywhere; user-select: all; }
+
 .h-foot { padding-block: 24px 40px; border-top: 1px solid var(--line); color: var(--muted); font-size: 0.85rem; }
 .h-foot p { margin: 0; }
 .h-foot a { color: var(--o-cyan); }
