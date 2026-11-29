@@ -5,8 +5,10 @@ import { createClient, OxLensError, type OxLensClient, type Participant, type Ro
 import { DEMOS, type Demo, type DemoId } from '../catalog'
 import { el, mountChrome } from '../chrome'
 import { Dash, type DashKind } from '../dash/dash'
+import { startDeviceDiag } from '../diag/devices'
 import { installTap, startDiag, type Ab } from '../diag/probe'
 import { Invite } from './invite'
+import { AudioRoute } from './route'
 
 const STATS_INTERVAL_MS = 1000
 const NAME_KEY = 'oxlens-demo.name'
@@ -231,6 +233,12 @@ export function mountDemo(id: DemoId, hooks: DemoHooks): void {
     const r = await c.join(t.roomId, { mode: 'talk' })
     room = r
     if (t.diag) { try { offs.push(startDiag({ client: c, room: r, userId, demo: id, ab: ab ?? { dtx: true, aec: true, ns: true, agc: true } })) } catch (e) { console.warn('[diag] 계측을 시작하지 못함', e) } }
+    // 지금 마이크 · 소리 경로(Android) — 진단 판이면 장치 바뀜 · 경로 처리를 같이 남긴다
+    let devDiag: ReturnType<typeof startDeviceDiag> | null = null
+    if (t.diag) { try { devDiag = startDeviceDiag({ client: c, room: r, userId, demo: id }); const d = devDiag; offs.push(() => d.stop()) } catch (e) { console.warn('[diag] 장치 진단을 시작하지 못함', e) } }
+    const route = new AudioRoute(c, (a) => devDiag?.note(a))
+    status.after(route.root)
+    offs.push(() => route.dispose())
     if (invite) {
       // 주소창의 주소가 곧 초대 링크가 되게 방 코드를 싣는다
       const url = new URL(location.href)
