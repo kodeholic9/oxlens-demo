@@ -16,7 +16,7 @@ import { execFile, execFileSync } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
 import dgram from 'node:dgram'
 import { existsSync, mkdirSync, readFileSync } from 'node:fs'
-import { readFile, stat } from 'node:fs/promises'
+import { appendFile, readFile, stat } from 'node:fs/promises'
 import { createServer, request } from 'node:http'
 import { createServer as createTlsServer } from 'node:https'
 import { connect } from 'node:net'
@@ -31,6 +31,9 @@ const BASE = process.env.OXLENS_BASE ?? 'http://127.0.0.1:1974/media'
 const API_KEY = process.env.OXLENS_API_KEY ?? 'ox_k_demo'
 const API_SECRET = process.env.OXLENS_API_SECRET ?? 'ox_s_demo'
 const ECHO_BOT = process.env.OXLENS_ECHO_BOT ?? 'http://127.0.0.1:5591'
+// 실기 진단(로컬 판만) — 켜면 토큰 응답에 diag:true 를 싣고 페이지가 보낸 오디오 계측을 POST /diag 로 받아 한 줄씩 적는다
+const DIAG_FILE = process.env.OXLENS_DEMO_DIAG_FILE ?? ''
+const DIAG_MAX = 64 * 1024
 const CHAT_SEED = process.env.OXLENS_CHAT_SEED
 const CHAT_DB = process.env.OXLENS_CHAT_DB
 const CHAT = Boolean(CHAT_SEED && CHAT_DB)
@@ -171,13 +174,13 @@ async function issue(req, res) {
   try {
     if (refresh) {
       const token = await tokenFor(userId)
-      return json(res, 200, { token, base: baseFor(req), roomId: `${demo}-${body.code}`, code: body.code })
+      return json(res, 200, { token, base: baseFor(req), roomId: `${demo}-${body.code}`, code: body.code, ...(DIAG_FILE ? { diag: true } : {}) })
     }
     const token = await tokenFor(userId)
     await createRoom(roomId, token, ROOM_TTL[demo])
     const bot = demo === 'echo' ? await summonEchoBot(roomId, `${BOT_PREFIX}${code}`) : undefined
     const chat = CHAT && CHAT_DEMOS.has(demo) ? await seedChat(roomId, userId) : false
-    return json(res, 200, { token, base: baseFor(req), roomId, code, ...(bot ? { bot } : {}), ...(chat ? { chat } : {}) })
+    return json(res, 200, { token, base: baseFor(req), roomId, code, ...(bot ? { bot } : {}), ...(chat ? { chat } : {}), ...(DIAG_FILE ? { diag: true } : {}) })
   } catch (e) {
     if (e instanceof BotError) {
       console.warn(`[echo] ${roomId} 봇을 붙이지 못함 — ${e.message}`)
@@ -185,6 +188,25 @@ async function issue(req, res) {
     }
     return json(res, 502, { error: String(e instanceof Error ? e.message : e) })
   }
+}
+
+// 페이지 진단 한 줄 → diag.jsonl. 남이 말한 한 번(rx-talk)이 에코 봇의 것이면 봇이 잰 마지막 되울림 수치(last)를 곁들인다
+async function diag(req, res) {
+  let raw = ''
+  for await (const chunk of req) {
+    raw += chunk
+    if (raw.length > DIAG_MAX) { res.writeHead(413); return res.end() }
+  }
+  let rec
+  try { rec = JSON.parse(raw) } catch { return json(res, 400, { error: 'body' }) }
+  if (typeof rec !== 'object' || rec === null || Array.isArray(rec)) return json(res, 400, { error: 'body' })
+  if (rec.kind === 'rx-talk' && typeof rec.from === 'string' && rec.from.startsWith(BOT_PREFIX)) {
+    rec.bot = await fetch(`${ECHO_BOT}/rooms`).then((r) => r.json()).then((b) => b.rooms?.find((x) => x.user === rec.from)?.last ?? null).catch(() => null)
+  }
+  const line = JSON.stringify({ serverAt: new Date().toISOString(), ip: req.socket.remoteAddress, ...rec })
+  await appendFile(DIAG_FILE, line + '\n').catch((e) => console.warn(`[diag] 못 적음 — ${e.message}`))
+  res.writeHead(204)
+  res.end()
 }
 
 function baseFor(req) {
@@ -313,6 +335,11 @@ async function handle(req, res) {
   if (HTTPS && url.pathname === '/ca.crt' && caCert) {
     res.writeHead(200, { 'Content-Type': 'application/x-x509-ca-cert', 'Content-Disposition': 'attachment; filename="oxlens-dev-ca.crt"' })
     return res.end(caCert)
+  }
+  if (url.pathname === '/diag') {
+    if (!DIAG_FILE) return notFound(res)
+    if (req.method !== 'POST') { res.writeHead(405); return res.end() }
+    return diag(req, res)
   }
   if (url.pathname === '/token') {
     if (req.method !== 'POST') { res.writeHead(405); return res.end() }

@@ -100,6 +100,24 @@ npm run check:echo
 - 기준 — 하나라도 넘으면 종료 코드 1: 길이(RTP 시각 범위) 차 ≤ 20ms · 프레임 수 같음(처음 · 끝 잘림 없음) · 되울림 안 seq 끊김 0 · 간격 > 40ms 0 · 빈 프레임(페이로드 0 바이트) 0 · 콘솔 오류 0. 보낸 쪽에 빈틈이 있으면 재료가 틀린 것으로 실패.
 - 봇 칸은 `GET /rooms` 의 `last`(봇이 받은 · 늦게 온 · 보낸 · 막힌 것)를 곁들인다.
 
+## 실기 오디오 진단(로컬 판만)
+
+`npm run local` · `local:https` 로 띄우면 앱 서버가 `OXLENS_DEMO_DIAG_FILE=.local/log/diag.jsonl` 로 떠서 토큰 응답에 `diag: true` 를 싣는다. 그때만 데모 페이지(에코 · 음성무전 · 화상회의)가 받는 오디오를 재서 `POST /diag` 로 보내고, 앱 서버가 `.local/log/diag.jsonl` 에 한 줄씩 적는다. 화면은 바뀌지 않는다. 배치 판(환경 변수 없음)에서는 `/diag` 가 404 이고 페이지도 재지 않는다.
+
+| `kind` | 언제 | 무엇 |
+|---|---|---|
+| `device` | 입장 | UA · 입출력 장치 이름 · AudioContext 표본율 · 출력 지연 |
+| `tx` | 내가 말한 한 번(허가 ~ 놓기) | 보낸 프레임 수 · 길이 · 간격 분포 · 마이크 설정 |
+| `rx-talk` | 남(에코 봇 포함)이 말한 한 번(무전 슬롯) | 받은 프레임 수 · 길이 · 도착 간격(p50 · p95 · max · >40 · >100ms) · RTP 시각 빈틈 · seq 끊김 · 빈 프레임 · `body`(말하는 동안 inbound-rtp 차분 — 메움 · 조용한 메움 · 감속 · 가속 % · jitter buffer · 목표 · 손실 · 지터) · `tail`(마지막 프레임 500ms 앞 ~ 1000ms 뒤 — 발화 끝 메움) · 직전 내 발언 · 에코면 봇 `last` |
+| `rx-window` | 개인 오디오(전이중 · 회의) 10초마다 | 같은 수치 |
+
+- 프레임은 `RTCRtpScriptTransform` 통과 변환으로 읽는다(그대로 넘긴다). 송신 변환은 트랜시버가 생길 때 걸어야 해서 SDK 가 연결하기 전에 `RTCPeerConnection` 을 감싼다(`site/src/diag/probe.ts`).
+- 봇 쪽은 `GET /rooms` 의 `last.plan`(송신 시계에 넘긴 간격의 분포)까지다 — 실제 소켓 송신 시각은 oxpeer 가 앱에 주지 않아 못 잰다.
+
+```bash
+tail -f .local/log/diag.jsonl
+```
+
 ## 띄우기(따로따로)
 
 준비: Node 20.19 이상(Vite 8) · 형제 저장소 `oxlens-sdk-web` 을 짓고 · hub · sfud 가 떠 있을 것(맥은 `oxlens-sfu` 에서 `./target/debug/oxhubd --system system.toml --policy policy.toml`) · 에코를 쓰려면 에코 봇도.

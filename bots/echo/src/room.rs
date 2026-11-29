@@ -65,6 +65,26 @@ pub struct EchoStat {
     pub drain_ms: u64,
     /// 받아 둔 패킷 중 RTP 시각이 앞 패킷보다 크지 않은 것(같거나 역행) — (순번 · 앞과의 차 ms · seq · 페이로드 바이트) 앞 8개
     pub odd: Vec<(u32, i64, u16, usize)>,
+    /// 송신 시계에 넘긴 프레임 간격(계획) 분포 ms — ★실제 소켓 송신 시각은 oxpeer 가 앱에 주지 않아 못 잰다
+    pub plan: Option<Plan>,
+}
+
+#[derive(Clone, Debug, Default, Serialize)]
+pub struct Plan {
+    pub p50: u64,
+    pub p95: u64,
+    pub max: u64,
+    pub over40: u32,
+}
+
+fn plan_of(packets: &[Heard]) -> Option<Plan> {
+    let mut ms: Vec<u64> = gaps(packets).iter().map(|d| d.as_millis() as u64).collect();
+    if ms.is_empty() {
+        return None;
+    }
+    ms.sort_unstable();
+    let at = |p: usize| ms[(ms.len() * p / 100).min(ms.len() - 1)];
+    Some(Plan { p50: at(50), p95: at(95), max: ms[ms.len() - 1], over40: ms.iter().filter(|&&x| x > 40).count() as u32 })
 }
 
 fn span_ms(first: u32, last: u32) -> u64 {
@@ -330,6 +350,7 @@ pub async fn run(t: Ticket, live: Live, lim: Limits, board: Board) {
                         })
                         .take(8)
                         .collect(),
+                    plan: plan_of(&packets),
                     ..EchoStat::default()
                 };
                 eprintln!("[echo-bot] {} 되울림 {} — {stat:?}", st.room, st.echoes);

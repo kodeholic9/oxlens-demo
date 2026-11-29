@@ -5,6 +5,7 @@ import { createClient, OxLensError, type OxLensClient, type Participant, type Ro
 import { DEMOS, type Demo, type DemoId } from '../catalog'
 import { el, mountChrome } from '../chrome'
 import { Dash } from '../dash/dash'
+import { installTap, startDiag } from '../diag/probe'
 import { Invite } from './invite'
 
 const STATS_INTERVAL_MS = 1000
@@ -24,6 +25,8 @@ export interface Ticket {
   readonly bot?: string
   /** 앱 서버가 이 방의 채팅 공간(space_id = room_id)을 마련하고 나를 멤버로 넣었는가 */
   readonly chat?: boolean
+  /** 로컬 판 실기 진단을 켰는가(앱 서버 OXLENS_DEMO_DIAG=1) — 켜면 오디오 계측을 POST /diag 로 보낸다 */
+  readonly diag?: boolean
 }
 
 /** 들어간 방 위에 데모마다의 기능을 얹는 재료 — 돌려준 함수는 나갈 때 부른다 */
@@ -80,7 +83,7 @@ async function ticket(demo: DemoId, userId: string, code: string | null, refresh
   const bot = typeof b['bot'] === 'string' ? b['bot'] : undefined
   return {
     token: String(b['token']), base: String(b['base']), roomId: String(b['roomId']), code: String(b['code']),
-    ...(bot ? { bot } : {}), ...(b['chat'] === true ? { chat: true } : {}),
+    ...(bot ? { bot } : {}), ...(b['chat'] === true ? { chat: true } : {}), ...(b['diag'] === true ? { diag: true } : {}),
   }
 }
 
@@ -165,6 +168,7 @@ export function mountDemo(id: DemoId, hooks: DemoHooks = {}): void {
 
   const enter = async (userId: string, code: string | null): Promise<void> => {
     let t = await ticket(id, userId, code)
+    if (t.diag) installTap()
     const c = createClient({ base: t.base, token: t.token, statsIntervalMs: STATS_INTERVAL_MS })
     client = c
     const refresh = async (): Promise<void> => {
@@ -185,6 +189,7 @@ export function mountDemo(id: DemoId, hooks: DemoHooks = {}): void {
     }
     const r = await c.join(t.roomId, { mode: 'talk' })
     room = r
+    if (t.diag) offs.push(startDiag({ client: c, room: r, userId, demo: id }))
     if (invite) {
       // 주소창의 주소가 곧 초대 링크가 되게 방 코드를 싣는다
       const url = new URL(location.href)

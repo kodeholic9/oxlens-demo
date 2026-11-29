@@ -180,7 +180,7 @@ async function up() {
     start('echo-bot', BOT_BIN, ['--listen', `127.0.0.1:${PORT.bot}`], { cwd: BOT_DIR })
     await waitPort(PORT.bot, 'echo-bot')
     start('app', process.execPath, [join(ROOT, 'server', 'server.mjs'), ...(HTTPS ? ['--https'] : [])], {
-      env: { OXLENS_BASE: base, OXLENS_ECHO_BOT: `http://127.0.0.1:${PORT.bot}`, PORT: String(PORT.app), ...(CHAT ? { OXLENS_CHAT_SEED: CHAT_SEED, OXLENS_CHAT_DB: CHAT_DB } : {}) },
+      env: { OXLENS_BASE: base, OXLENS_ECHO_BOT: `http://127.0.0.1:${PORT.bot}`, PORT: String(PORT.app), OXLENS_DEMO_DIAG_FILE: join(LOCAL, 'log', 'diag.jsonl'), ...(CHAT ? { OXLENS_CHAT_SEED: CHAT_SEED, OXLENS_CHAT_DB: CHAT_DB } : {}) },
     })
     await waitPort(PORT.app, 'app')
   } catch (e) {
