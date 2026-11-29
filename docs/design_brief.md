@@ -59,7 +59,11 @@ Visitors are mostly on phones. The site is a live demo: every page except the ho
 
 **Platforms** — Web SDK (TypeScript · Apache-2.0) · Server-side Rust SDK (oxpeer · AGPL-3.0 — bots, recorders and AI agents join rooms as peers) · Android SDK (**Preview** badge — native Android client). No iOS.
 
-**Numbers** — one line only: "Coming after Raspberry Pi 4 re-measurement." Leave room for a future metrics band (e.g. PTT access time p95 vs the 3GPP 300 ms target), but show no numbers now.
+**Numbers** — measured 2026-11-29 on a Raspberry Pi 4 (4 cores, 3.7 GiB, wired), OxLENS 3438226 (v1.13-60), clients on the same LAN, three runs each. Use these values exactly (ranges as given):
+- Metrics band: PTT floor access p95 6–15 ms (vs 3GPP TS 22.179 KPI 1 target < 300 ms; client request → Floor Granted, excludes UI and mic) · Live broadcast 300 viewers per Pi (≈534 Mbps; 0% loss at 250, p95 29–39 ms) · Video meeting 40 participants in 8-person rooms (loss ≤ 0.013%) · Radio 300 listeners (4 channels × 75, loss 0–0.09%).
+- Chat: 600 msg/s with response p99 ≤ 20 ms; ceiling ≈ 740 msg/s (SQLite on a RAM disk, 20 members, 100-byte messages).
+- Versus LiveKit 1.13.11 and mediasoup 3.32.2 on the same Pi and browser rig (OxLENS · LiveKit · mediasoup): freeze while bandwidth is cut to 0.5 Mbit/s 0.7–1.2 s · 2.5–2.8 s · 2.4–7.3 s (OxLENS resolution during the cut is the lowest, 216–234p) · back to 720p after recovery 2–3 s · 26–33 s · 2–9 s · retransmission recovery at 10% loss 100% · 81–84% · 92–95% · first frame with four joining at once 745–852 ms · 1,546–1,564 ms · 415–419 ms · audio concealment under loss 31–35% · 5–6% · 30–32%.
+- Show leads and trails in the same table with equal weight (OxLENS trails mediasoup on simultaneous join and LiveKit on audio concealment). Source lines name the tools only (oxcap, browser feature rig).
 
 **Contact** — a "Contact" link in the top bar of every page, and a short Contact section above the footer: one line (e.g. "Questions, pilots or partnerships — get in touch.") and the address `kodeholic99@gmail.com` (mailto, also shown as text). No form, no other channels.
 
