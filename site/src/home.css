@@ -1,0 +1,175 @@
+/* author: kodeholic (powered by Claude) */
+/* 홈 전용 꼴 — 홈(home.ts)만 불러 쓴다. 공용 규칙(style.css)은 머리 막대 · 카드 · 데모 페이지 몫.
+   틀: 띠(band)가 화면 폭을 채우고 안쪽 .h-wrap 이 글 폭 · 옆 여백을 쥔다. 히어로는 격자 무늬 위 로고 두 색의 은은한 빛,
+   넓은 화면에서 왼쪽 글 · 오른쪽 발언권 흐름 도식(TS 24.380 메시지 이름). 강조 위계: 청록 = 누를 것 · 아이콘, 주황 = 핵심 낱말 · 표지 */
+
+.home {
+  --o-orange: #c85a1e;
+  --o-orange-hi: #ec8048;
+  --o-cyan: #3bdde0;
+  --o-cyan-dim: rgba(59, 221, 224, 0.14);
+  --o-grid: rgba(150, 170, 200, 0.055);
+  --o-band-alt: #14171c;
+  --o-card: #181b21;
+  --o-card-line: #262b34;
+  --o-wrap: 1160px;
+  --o-text: 66ch;
+  display: block;
+}
+
+.h-wrap {
+  max-width: var(--o-wrap);
+  margin: 0 auto;
+  padding-left: max(16px, env(safe-area-inset-left, 0px));
+  padding-right: max(16px, env(safe-area-inset-right, 0px));
+}
+
+/* 히어로 */
+.h-hero {
+  position: relative;
+  padding-block: 40px 56px;
+  background:
+    radial-gradient(70% 60% at 88% 18%, rgba(200, 90, 30, 0.20), transparent 70%),
+    radial-gradient(55% 55% at 0% 100%, rgba(59, 221, 224, 0.10), transparent 70%),
+    linear-gradient(var(--o-grid) 1px, transparent 1px) 0 0 / 32px 32px,
+    linear-gradient(90deg, var(--o-grid) 1px, transparent 1px) 0 0 / 32px 32px,
+    var(--bg);
+  border-bottom: 1px solid var(--line);
+}
+.h-hero-grid { display: grid; gap: 40px; align-items: center; }
+.h-hero-text { min-width: 0; }
+.h-logo { display: block; width: min(240px, 64%); height: auto; margin: 0 0 28px; }
+.h-eyebrow {
+  display: inline-block;
+  margin: 0 0 16px;
+  padding: 4px 10px;
+  border: 1px solid rgba(236, 128, 72, 0.45);
+  border-radius: 999px;
+  color: var(--o-orange-hi);
+  font-family: var(--mono);
+  font-size: 0.78rem;
+  letter-spacing: 0.04em;
+}
+.h-title {
+  margin: 0 0 20px;
+  font-size: clamp(2.4rem, 6.4vw + 0.6rem, 4.6rem);
+  font-weight: 800;
+  line-height: 1.02;
+  letter-spacing: -0.035em;
+  text-wrap: balance;
+  max-width: 14ch;
+}
+.h-hl { color: var(--o-orange-hi); }
+.h-lede { margin: 0 0 32px; max-width: 46ch; color: var(--muted); font-size: clamp(1.05rem, 0.4vw + 1rem, 1.25rem); line-height: 1.55; }
+.h-actions { display: grid; gap: 12px; }
+.h-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  min-height: 56px;
+  padding: 0 26px;
+  border-radius: 14px;
+  border: 1px solid transparent;
+  font-size: 1.08rem;
+  font-weight: 700;
+  text-decoration: none;
+  transition: transform 0.15s ease, box-shadow 0.15s ease, border-color 0.15s ease;
+}
+.h-btn-main { background: var(--o-cyan); color: #061618; box-shadow: 0 8px 28px -10px rgba(59, 221, 224, 0.55); }
+.h-btn-main:hover { transform: translateY(-1px); box-shadow: 0 12px 32px -10px rgba(59, 221, 224, 0.7); }
+.h-btn-line { color: var(--ink); border-color: var(--o-card-line); background: rgba(24, 27, 33, 0.7); }
+.h-btn-line:hover { border-color: var(--o-cyan); }
+.h-btn:focus-visible { outline: 2px solid var(--o-cyan); outline-offset: 3px; }
+
+/* 발언권 흐름 도식 */
+.h-flow { margin: 0; min-width: 0; padding: 20px 16px 14px; border: 1px solid var(--o-card-line); border-radius: 18px; background: rgba(16, 18, 22, 0.78); }
+.h-flow svg { display: block; width: 100%; height: auto; max-width: 520px; margin: 0 auto; }
+.h-flow figcaption { margin-top: 8px; text-align: center; color: var(--muted); font-family: var(--mono); font-size: 0.75rem; letter-spacing: 0.03em; }
+.f-lane rect { fill: #1d2129; stroke: #2f3541; stroke-width: 1; }
+.f-lane rect.f-sfu { fill: rgba(200, 90, 30, 0.16); stroke: var(--o-orange); }
+.f-lane text { fill: var(--ink); font: 600 13px var(--font); text-anchor: middle; }
+.f-lane text.f-sfu-t { fill: var(--o-orange-hi); }
+.f-lane line { stroke: #3a414d; stroke-width: 1.2; stroke-dasharray: 3 5; }
+.f-msg line { stroke: var(--o-cyan); stroke-width: 1.6; }
+.f-msg path { fill: var(--o-cyan); }
+.f-msg text, .f-media text { fill: #c9ced8; font: 500 11.5px var(--mono); text-anchor: middle; }
+.f-media .f-gate { fill: rgba(200, 90, 30, 0.12); stroke: var(--o-orange); stroke-width: 1; stroke-dasharray: 4 3; }
+.f-media .f-rtp { stroke: var(--o-orange-hi); stroke-width: 4; stroke-linecap: round; stroke-dasharray: 2 9; animation: f-flow 0.9s linear infinite; }
+.f-media path { fill: var(--o-orange-hi); }
+.f-media text.f-note { fill: var(--o-orange-hi); font-size: 10.5px; }
+@keyframes f-flow { to { stroke-dashoffset: -11; } }
+@media (prefers-reduced-motion: reduce) { .f-media .f-rtp { animation: none; } }
+
+/* 절 */
+.h-band { padding-block: 56px; }
+.h-band-alt { background: var(--o-band-alt); border-block: 1px solid var(--line); }
+.h-head { margin: 0 0 24px; font-size: clamp(1.5rem, 1.6vw + 1.1rem, 2.1rem); font-weight: 800; letter-spacing: -0.02em; }
+.h-muted { color: var(--muted); margin: 0; }
+.h-mono { font-family: var(--mono); font-size: 0.92em; color: var(--o-orange-hi); }
+.h-ico { width: 28px; height: 28px; fill: none; stroke: var(--o-cyan); stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+.h-ico .h-ico-fill { fill: var(--o-orange); stroke: none; }
+
+/* 차별점 셋 — 큰 칸 */
+.h-diffs-band { padding-block: 48px; }
+.h-diffs { display: grid; gap: 16px; }
+.h-diff {
+  display: grid;
+  align-content: start;
+  gap: 12px;
+  min-width: 0;
+  padding: 28px 24px;
+  border: 1px solid var(--o-card-line);
+  border-radius: 18px;
+  background: linear-gradient(160deg, rgba(59, 221, 224, 0.06), transparent 45%), var(--o-card);
+}
+.h-diff .h-ico { width: 40px; height: 40px; padding: 8px; box-sizing: content-box; border-radius: 12px; background: var(--o-cyan-dim); }
+.h-diff h2 { margin: 4px 0 0; font-size: 1.3rem; font-weight: 750; letter-spacing: -0.01em; text-wrap: balance; }
+.h-diff p { margin: 0; color: var(--muted); line-height: 1.6; }
+
+/* 기능 여섯 · 플랫폼 — 아이콘 격자 */
+.h-grid { display: grid; grid-template-columns: 1fr; gap: 1px; border: 1px solid var(--o-card-line); border-radius: 18px; overflow: hidden; background: var(--o-card-line); }
+.h-card { display: grid; align-content: start; gap: 10px; min-width: 0; padding: 24px; background: var(--o-card); }
+.h-card h3 { margin: 0; font-size: 1.08rem; font-weight: 700; }
+.h-card p { margin: 0; color: var(--muted); font-size: 0.95rem; line-height: 1.6; }
+.h-chip { display: inline-block; margin-right: 6px; padding: 1px 8px; border: 1px solid var(--o-card-line); border-radius: 6px; color: var(--ink); font-family: var(--mono); font-size: 0.8rem; white-space: nowrap; }
+.h-badge { display: inline-block; vertical-align: 2px; margin-left: 6px; padding: 0 8px; border: 1px solid var(--o-orange-hi); border-radius: 999px; color: var(--o-orange-hi); font-size: 0.72rem; font-weight: 700; letter-spacing: 0.04em; text-transform: uppercase; }
+
+/* 데모 카드(home.ts 가 .card 로 채운다) */
+.h-demos { display: grid; gap: 12px; }
+.h-demos .card { padding: 22px; border-color: var(--o-card-line); border-radius: 16px; background: var(--o-card); transition: border-color 0.15s ease, transform 0.15s ease; }
+.h-demos .card strong { font-size: 1.1rem; }
+.h-demos .card strong::after { content: " →"; color: var(--o-cyan); }
+.h-demos a.card:hover { border-color: var(--o-cyan); transform: translateY(-1px); }
+.h-more { margin: 20px 0 0; }
+.h-more a { color: var(--o-cyan); font-weight: 600; text-decoration: none; }
+
+/* 만드는 방식 */
+.h-built { display: grid; gap: 24px; }
+.h-motto { margin: 0; font-size: clamp(1.35rem, 1.4vw + 1rem, 1.9rem); font-weight: 800; line-height: 1.2; letter-spacing: -0.02em; color: var(--o-cyan); text-wrap: balance; max-width: 18ch; }
+.h-points { list-style: none; margin: 0; padding: 0; display: grid; gap: 14px; max-width: var(--o-text); }
+.h-points li { position: relative; padding-left: 22px; color: var(--muted); line-height: 1.6; }
+.h-points li::before { content: ""; position: absolute; left: 0; top: 0.62em; width: 8px; height: 8px; border-radius: 2px; background: var(--o-orange); }
+.h-points strong { color: var(--ink); }
+.h-points .h-mono { color: var(--muted); }
+
+.h-foot { padding-block: 24px 40px; border-top: 1px solid var(--line); color: var(--muted); font-size: 0.85rem; }
+.h-foot p { margin: 0; }
+.h-foot a { color: var(--o-cyan); }
+
+@media (min-width: 640px) {
+  .h-actions { display: flex; flex-wrap: wrap; }
+  .h-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .h-demos { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+
+@media (min-width: 960px) {
+  .h-hero { padding-block: 72px 88px; }
+  .h-hero-grid { grid-template-columns: minmax(0, 1.05fr) minmax(0, 0.95fr); gap: 56px; }
+  .h-band { padding-block: 88px; }
+  .h-diffs-band { padding-block: 64px; }
+  .h-diffs { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 20px; }
+  .h-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .h-demos { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .h-built { grid-template-columns: minmax(0, 0.8fr) minmax(0, 1.2fr); gap: 56px; align-items: start; }
+}
