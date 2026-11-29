@@ -3,7 +3,9 @@
 // ★API 비밀은 이 서버에만 둔다(연:RULE-TRN-HTTP-AUTH-TWO) — 페이지는 POST /token 만 부르고 hub 의 /auth/token 을 직접 부르지 않는다.
 // ★방 id 는 이 서버가 짓는다 — `<데모>-<코드>`. 데모 이름과 코드 글자를 여기서 거르므로 페이지가 임의의 방에 토큰을 받아 가지 못한다.
 // --https: 다른 기기(폰)에서 붙는 판 — 브라우저는 https 에서만 마이크 · 카메라를 연다. LAN IP 인증서(mkcert)로 https 를 열고
-//          hub 접속점(HTTP · WebSocket)을 같은 주소 아래로 중계한다. 미디어(RTP)는 sfud 로 곧장 간다.
+//          hub 접속점을 같은 주소 아래로 중계한다. 미디어(RTP)는 sfud 로 곧장 간다.
+//          ★중계는 SDK 가 부르는 경로만 넘긴다 — WS `/ws` 업그레이드 · `GET /rooms` · `GET /rooms/<방>`(재동기). 나머지는 404.
+//          hub 는 loopback 요청을 인증 없이 통과시키고 중계된 요청은 전부 loopback 에서 가므로, 접두 밑을 통째 넘기면 운영 API(`/admin`)가 망에 열린다.
 import { execFileSync } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
 import dgram from 'node:dgram'
@@ -23,6 +25,7 @@ const API_KEY = process.env.OXLENS_API_KEY ?? 'ox_k_demo'
 const API_SECRET = process.env.OXLENS_API_SECRET ?? 'ox_s_demo'
 const HTTPS = process.argv.includes('--https')
 const HUB = new URL(BASE)
+const HUB_PATH = HUB.pathname.replace(/\/+$/, '')
 const CERTS = join(HERE, '.certs')
 
 const DEMOS = new Set(['echo', 'meet', 'ptt', 'kkt'])
@@ -144,8 +147,38 @@ function tlsFor(ip) {
   return { cert: readFileSync(cert), key: readFileSync(key), ca: existsSync(ca) ? readFileSync(ca) : null }
 }
 
+function notFound(res) {
+  res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' })
+  res.end('not found')
+}
+
+function underHub(pathname) {
+  return pathname === HUB_PATH || pathname.startsWith(`${HUB_PATH}/`)
+}
+
+function mentionsAdmin(pathname) {
+  let p = pathname
+  try { p = decodeURIComponent(pathname) } catch { return true }
+  return /(^|\/)admin(\/|$)/i.test(p)
+}
+
+function relayTarget(req, upgrade) {
+  const u = new URL(req.url ?? '/', 'http://localhost')
+  if (mentionsAdmin(u.pathname) || !underHub(u.pathname) || req.method !== 'GET') return null
+  const rest = u.pathname.slice(HUB_PATH.length)
+  if (upgrade) return rest === '/ws' ? u.pathname : null
+  if (rest === '/rooms' || /^\/rooms\/[A-Za-z0-9._~%-]+$/.test(rest)) {
+    const room = decodeURIComponent(rest.slice('/rooms/'.length))
+    if (room.includes('/') || room.includes('\\')) return null
+    return u.pathname + u.search
+  }
+  return null
+}
+
 function proxyHttp(req, res) {
-  const up = request({ host: HUB.hostname, port: Number(HUB.port || 80), method: req.method, path: req.url, headers: req.headers }, (r) => {
+  const path = relayTarget(req, false)
+  if (!path) return notFound(res)
+  const up = request({ host: HUB.hostname, port: Number(HUB.port || 80), method: 'GET', path, headers: req.headers }, (r) => {
     res.writeHead(r.statusCode ?? 502, r.headers)
     r.pipe(res)
   })
@@ -154,9 +187,13 @@ function proxyHttp(req, res) {
 }
 
 function proxyUpgrade(req, socket, head) {
-  if (!req.url?.startsWith(HUB.pathname)) return socket.destroy()
+  const path = relayTarget(req, true)
+  if (!path) {
+    socket.end('HTTP/1.1 404 Not Found\r\nConnection: close\r\nContent-Length: 0\r\n\r\n')
+    return
+  }
   const up = connect(Number(HUB.port || 80), HUB.hostname, () => {
-    const lines = [`${req.method} ${req.url} HTTP/${req.httpVersion}`]
+    const lines = [`GET ${path} HTTP/${req.httpVersion}`]
     for (let i = 0; i < req.rawHeaders.length; i += 2) lines.push(`${req.rawHeaders[i]}: ${req.rawHeaders[i + 1]}`)
     up.write(lines.join('\r\n') + '\r\n\r\n')
     if (head?.length) up.write(head)
@@ -172,7 +209,8 @@ let caCert = null
 
 async function handle(req, res) {
   const url = new URL(req.url ?? '/', 'http://localhost')
-  if (HTTPS && url.pathname.startsWith(HUB.pathname)) return proxyHttp(req, res)
+  if (mentionsAdmin(url.pathname)) return notFound(res)
+  if (HTTPS && underHub(url.pathname)) return proxyHttp(req, res)
   if (HTTPS && url.pathname === '/ca.crt' && caCert) {
     res.writeHead(200, { 'Content-Type': 'application/x-x509-ca-cert', 'Content-Disposition': 'attachment; filename="oxlens-dev-ca.crt"' })
     return res.end(caCert)

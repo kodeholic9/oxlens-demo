@@ -41,7 +41,7 @@ npm start
 | `OXLENS_DEMO_STATIC` | `build/` | 내보낼 정적 파일 폴더 |
 | `OXLENS_TLS_CERT` · `OXLENS_TLS_KEY` | 없음(mkcert 로 만든다) | `--https` 인증서 |
 
-- 폰에서: `npm run build && npm run serve:https` — LAN IP 인증서로 https 를 열고 hub 접속점을 `/media` 아래로 중계한다.
+- 폰에서: `npm run build && npm run serve:https` — LAN IP 인증서로 https 를 열고 hub 접속점 중 SDK 가 부르는 경로만 중계한다(WS `/media/ws` 업그레이드 · `GET /media/rooms` · `GET /media/rooms/<방>`). 나머지와 `admin` 이 든 경로는 404 — hub 는 loopback 요청을 인증 없이 통과시키므로 접두 밑을 통째 넘기면 운영 API 가 망에 열린다.
 - 페이지만 고칠 때: 앱 서버를 띄워 둔 채 `npm run dev`(Vite 개발 서버 · `/token` 은 `OXLENS_DEMO_APP`(기본 `http://127.0.0.1:5590`)으로 넘긴다).
 - 타입 검사: `npm run typecheck`.
 
