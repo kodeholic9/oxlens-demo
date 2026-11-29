@@ -172,7 +172,7 @@ async function up() {
     await waitPort(PORT.hub, 'hub')
     const until = Date.now() + 30_000
     for (;;) {
-      const r = await fetch(`${base}/healthz/ready`).then((x) => x.json()).catch(() => null)
+      const r = await fetch(`http://127.0.0.1:${PORT.hub}/healthz/ready`).then((x) => x.json()).catch(() => null)
       if (r?.ready) break
       if (Date.now() > until) throw new Error('hub 가 30s 안에 ready 가 되지 않았다 — .local/log/hub.out')
       await new Promise((r2) => setTimeout(r2, 300))
