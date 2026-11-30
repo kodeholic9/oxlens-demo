@@ -4,20 +4,19 @@
 //   full 이면 상대에게 내 개인 소리 트랙이 살아나고(active) 발언권 없이 들린다. half 로 돌아가면 그 트랙이 잠들고 소리는 다시 발언권을 따른다.
 // · 영상은 전이중 카메라 하나(client.media.enableCamera · 단일 레이어) — 켜면 상대 격자에 칸이 생기고 끄면(stop) 사라진다. 영상무전(반이중 영상)은 넣지 않는다(20260624 보류).
 // · 에코 봇은 음성 에코의 bots/echo 를 그대로 쓴다 — 앱 서버 POST /bot 이 이 방에 들인다. 봇은 발언권으로 들은 말만 되돌려 준다(full duplex 소리는 되돌리지 않는다).
-// · 손을 떼면 곧바로 놓지 않고 말끝까지 더 보낸 뒤 놓는다(./tail.ts — 에코와 같은 처리 · 실측 근거는 그 머리). full duplex 에는 놓을 발언권이 없어 쓰지 않는다.
+// · 손을 떼면 SDK 가 말끝(pttTailMs 300ms)을 보낸 뒤 놓는다(SDK:RULE-FLR-TALK-TAIL) — 그동안 발언권은 has_permission 그대로 · 다시 누르면 말을 잇는다.
 // · 늦은 호 진입(계기판 · 3GPP TS 22.179 KPI 4a) — 다른 사람이 말하는 중에 들어왔으면, 방 입장 요청(joinAt)부터 그 말의 첫 패킷이 이 브라우저에 닿을 때까지.
 // 값은 SDK 공개 표면만 쓴다(room.ptt · client.media · LocalTrack · RemoteTrack).
 import { OxLensError, type LocalTrack, type PttState, type RemoteTrack } from '@oxlens/sdk'
 import { el } from '../chrome'
-import { noteTail, postRaw } from '../diag/probe'
+import { postRaw } from '../diag/probe'
 import { bindHold } from './hold'
-import { TailHold } from './tail'
 import { mountDemo, Notice, type Joined } from './shell'
 import { CameraSwitch } from './camswitch'
 import { Tiles } from './tiles'
 
 // 화면은 SDK 발언권 상태(PttState)를 그대로 보인다(상태를 숨기거나 앞질러 칠하지 않는다). 앱이 따로 든 사실은 둘뿐이고 따로 적는다:
-//   · 말끝 이어 보내기(tail) — SDK 는 has_permission 그대로라 실제로 보내는 중이다 → 「말하는 중 · 마무리」
+//   · 말끝(손을 뗐는데 SDK 가 아직 has_permission — 말끝을 보내는 중) — 손을 뗀 것은 앱이 안다(holding) → 「말하는 중 · 마무리」
 //   · 손가락이 버튼을 누르고 있는가(holding) — 버튼 테두리(data-held)로만 보인다. SDK 상태 글자를 바꾸지 않는다
 // 길마다(20261129 부장님 「버튼이랑 듣는중 상태가 안맞네」 진단):
 //   · 놓는 중(pending_release · 서버 확인까지 T100 500ms × 재전송)에 누르면 SDK 는 그 누름을 버린다(FLR.C.any.press_drop — 규격).
@@ -188,8 +187,6 @@ function ptt(j: Joined): () => void {
   offs.push(() => ui.close())
   /** 들어간 뒤 처음 알려진 남의 말 시각 — 늦은 호 진입 판단 */
   let lateSpeakerAt: number | null = null
-  // 손을 뗀 뒤 말끝까지 더 보내고 놓는다(./tail.ts)
-  const tail = new TailHold(() => mic?.mediaStreamTrack ?? null)
 
   const fail = (text: string | null): void => { err.hidden = text === null; err.textContent = text ?? '' }
   // 카메라 전환(폰 전면 ↔ 후면) — 영상을 켜면 내 칸 위에 뜬다
@@ -204,7 +201,7 @@ function ptt(j: Joined): () => void {
     if (switching) return 'switching'
     if (mic.duplex === 'full') return 'full'
     const s = floor.state
-    if (s.phase === 'has_permission') return tail.hanging ? 'finishing' : 'talking'
+    if (s.phase === 'has_permission') return holding ? 'talking' : 'finishing'
     if (s.phase === 'queued') return 'queued'
     if (s.arming || s.phase === 'pending_request') return 'requesting'
     // 놓는 중에 눌렀고 아직 누름을 넣기 전(SDK 가 쉬는 상태로 막 돌아온 같은 처리 안 포함)
@@ -263,13 +260,18 @@ function ptt(j: Joined): () => void {
   }
   const down = (): void => {
     void client.media.startAudio().catch(() => undefined)
-    // 말끝을 이어 보내는 동안 다시 눌렀다 — 놓지 않고 그대로 이어 말한다
-    if (tail.hanging) { tail.cancel(); holding = true; ui.note({ ev: 'down', act: 'resume-tail' }); draw(); return }
     const v = view()
+    // 말끝을 보내는 동안 다시 눌렀다 — SDK 가 말끝을 거두고 말을 잇는다(SDK:RULE-FLR-TALK-TAIL)
+    if (v === 'finishing' && !holding) {
+      holding = true
+      ui.note({ ev: 'down', act: 'resume-tail' })
+      floor.press({ source: 'user' }).catch((e: unknown) => { if (e instanceof OxLensError) fail(`Couldn't start talking — ${e.name}`) })
+      draw()
+      return
+    }
     if (holding || (v !== 'idle' && v !== 'listening' && v !== 'queued' && v !== 'requesting' && v !== 'releasing')) { ui.note({ ev: 'down', act: 'ignored', view: v, holding }); return }
     holding = true
     fail(null)
-    tail.start()
     // 놓는 중에는 SDK 가 누름을 버린다(규격 press_drop) — 쉬는 상태로 돌아오면 넣는다(floor state 에서)
     if (v === 'releasing') { wantPress = true; ui.note({ ev: 'down', act: 'wait-release' }); draw(); return }
     ui.note({ ev: 'down', act: 'press' })
@@ -282,15 +284,9 @@ function ptt(j: Joined): () => void {
     pressPending = false
     // 아직 넣지 않은 누름 — 버린다
     if (wantPress) { wantPress = false; ui.note({ ev: 'up', act: 'drop-pending' }); draw(); return }
-    // 허가 전이면(아직 말을 못 했다) 곧바로 놓는다
-    if (floor.state.phase !== 'has_permission') { ui.note({ ev: 'up', act: 'release', phase: floor.state.phase }); void floor.release().catch(() => undefined); draw(); return }
-    ui.note({ ev: 'up', act: 'tail' })
-    void tail.finish().then((r) => {
-      noteTail(r)
-      ui.note({ ev: 'tail', ...r })
-      if (r.reason === 'canceled') return
-      void floor.release().catch(() => undefined)
-    })
+    // 허가 전이면 SDK 가 곧바로 놓고, 쥔 채 뗐으면 말끝을 보낸 뒤 놓는다(그동안 「말하는 중 · 마무리」)
+    ui.note({ ev: 'up', act: floor.state.phase === 'has_permission' ? 'tail' : 'release', phase: floor.state.phase })
+    void floor.release().catch(() => undefined)
     draw()
   }
 
@@ -299,7 +295,6 @@ function ptt(j: Joined): () => void {
     switching = true
     fail(null)
     draw()
-    tail.cancel()
     wantPress = false
     if (holding || floor.state.phase === 'has_permission') { holding = false; await floor.release().catch(() => undefined) }
     try {
@@ -374,7 +369,7 @@ function ptt(j: Joined): () => void {
   offs.push(() => document.removeEventListener('pointerdown', wake))
 
   offs.push(floor.on('state', (s) => {
-    ui.note({ ev: 'state', phase: s.phase, arming: s.arming, ...(s.armingStage ? { stage: s.armingStage } : {}), ...(s.lastEnd ? { lastEnd: s.lastEnd } : {}), ...(s.queue ? { queue: s.queue.position } : {}), ...(s.acceptPending ? { acceptPending: true } : {}), mic: s.mic, holding, tail: tail.hanging, wantPress })
+    ui.note({ ev: 'state', phase: s.phase, arming: s.arming, ...(s.armingStage ? { stage: s.armingStage } : {}), ...(s.lastEnd ? { lastEnd: s.lastEnd } : {}), ...(s.queue ? { queue: s.queue.position } : {}), ...(s.acceptPending ? { acceptPending: true } : {}), mic: s.mic, holding, wantPress })
     if (s.arming || (s.phase !== 'no_permission' && s.phase !== 'off')) pressPending = false
     // 놓는 중에 눌렀던 누름 — SDK 가 쉬는 상태로 돌아왔고 손이 아직 눌려 있으면 넣는다
     if (wantPress && holding && (s.phase === 'no_permission' || s.phase === 'off') && !s.arming) { wantPress = false; ui.note({ ev: 'press', act: 'after-release' }); press() }
@@ -388,7 +383,7 @@ function ptt(j: Joined): () => void {
   }))
   offs.push(floor.on('denied', () => fail("You can't talk right now. Press again when the other person has finished.")))
   // 회수 — 손이 아직 눌려 있으면 holding 은 그대로 둔다(뗄 때까지 「손을 떼고 다시 누르세요」 · 뗌은 SDK 가 쉬는 상태라 아무 일도 안 한다)
-  offs.push(floor.on('revoked', () => { tail.cancel(); fail('Your floor was revoked. Press again.') }))
+  offs.push(floor.on('revoked', () => fail('Your floor was revoked. Press again.')))
   offs.push(floor.on('granted', () => fail(null)))
   offs.push(room.on('participants', () => draw()))
   offs.push(client.on('audioPlayback', (ok) => { sound.hidden = ok }))
@@ -436,7 +431,6 @@ function ptt(j: Joined): () => void {
 
   return () => {
     offs.forEach((off) => off())
-    tail.close()
     tiles.dispose()
   }
 }

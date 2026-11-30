@@ -15,7 +15,7 @@
 //   · 쉼(DTX) — seq 는 이어지는데 RTP 시각만 > 40ms 뛴 곳은 쉼이다. 받은 쪽 쉼은 보낸 쪽 쉼과 하나씩 맞아야 한다(수 같음 · 쉼마다 차 ≤ 20ms · 봇 상한 1s)
 //   · 재료 — tone 은 보낸 쪽에 쉼이 없어야 한다(있으면 재료가 틀렸다)
 //   · 끝 무음 — 되울림 끝에 봇이 붙인 Opus 무음 프레임 다섯(듣는 쪽 끝 메움이 무음이 되게)이 다 왔을 것(길이 견줌에서는 뺀다)
-//   · 손을 뗀 뒤 말끝까지 더 보내므로(site/src/demo/tail.ts) 보낸 쪽 창은 실제 놓은 때까지 — 연속 음은 말끝이 없어 상한(800ms)까지 이어 보낸다
+//   · 손을 떼면 SDK 가 말끝(pttTailMs 300ms)을 보낸 뒤 놓으므로(SDK:RULE-FLR-TALK-TAIL) 보낸 쪽 창은 실제 놓은 때까지
 //   · 콘솔 오류 0
 import { execFileSync } from 'node:child_process'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
@@ -246,7 +246,7 @@ for (const run of runs) {
       await page.waitForTimeout(sec * 1000)
       const liftAt = await now()
       await page.keyboard.up('Space')
-      // 손을 뗀 뒤 말끝까지 더 보내고 놓는다(site/src/demo/tail.ts) — 실제 놓은 때는 「말하는 중」이 끝난 때
+      // SDK 가 손을 뗀 뒤 말끝을 보내고 놓는다(SDK:RULE-FLR-TALK-TAIL) — 실제 놓은 때는 「말하는 중」이 끝난 때
       await page.waitForFunction(() => document.querySelector('.echo-state')?.textContent !== 'Talking', null, { timeout: 5000, polling: 10 })
       const releaseAt = await now()
       // 말소리 재료는 손을 뗀 때가 쉼 한가운데면 보낸 것이 없을 수 있다 — 되울림이 없으면 그 판은 건너뛴다

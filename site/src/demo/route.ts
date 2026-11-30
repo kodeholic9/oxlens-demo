@@ -7,8 +7,9 @@
 //   · 출력 장치 목록은 「기본값」 하나뿐 — 출력은 입력 선택이 정한다(audio_manager_android.cc GetAudioOutputDeviceNames). setSinkId 로는 못 고른다.
 //   · 경로는 입력 스트림을 열 때 정해진다(MakeLowLatencyInputStream → SetCommunicationDevice). 그래서 고르기 = SDK 공개 API client.media.switchDevice('audioinput', id)
 //     (산 마이크를 그 장치로 다시 잡는다). PTT 마이크가 쉬어 장치를 반납한(cold) 동안에는 SDK 가 설정만 적고 다음에 말할 때 연다.
-// 장치가 빠질 때: 고른 장치가 사라지면 자동으로 돌리고, 자동인데 오디오 입력 장치가 빠지면 마이크를 다시 잡아 기본 경로를 다시 세운다
-// (SDK 는 트랙이 기본값으로 잡혀 있으면 「사라짐」으로 보지 않아 다시 잡지 않는다 — registry.ts devicesChanged).
+//     SDK 는 소리 경로 API 를 따로 두지 않는다(SDK:RULE-SRC-DEVICE-WATCH 「Android 소리 경로」 — 경로 고르기 = 입력 장치 고르기) — 그래서 이 화면은 앱 몫이다.
+// 장치가 빠질 때: 고른 장치가 사라지면 화면을 「자동」으로 돌리고 자동으로 다시 잡는다(앱이 든 고름이라 앱이 푼다).
+//   자동인데 오디오 입력 장치가 빠지는 것은 SDK 가 다시 잡는다(SDK:RULE-SRC-DEVICE-WATCH — 기본 별칭으로 잡힌 트랙은 그 kind 장치가 줄면 다시 잡는다).
 import { OxLensError, type OxLensClient } from '@oxlens/sdk'
 import { el } from '../chrome'
 
@@ -75,8 +76,6 @@ export class AudioRoute {
       const was = this.choice
       this.choice = 'auto'
       await this.apply(null, { cause: 'device-gone', was: this.list.find((d) => d.deviceId === was)?.label ?? lostAudio.map((d) => d.label).join(',') })
-    } else if (this.choice === 'auto') {
-      await this.apply(null, { cause: 'reassert-default', removed: lostAudio.map((d) => d.label) })
     }
   }
 

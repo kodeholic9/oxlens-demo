@@ -12,11 +12,9 @@
 import { OxLensError, type PttState, type RemoteTrack } from '@oxlens/sdk'
 import { el } from '../chrome'
 import { measureClip } from '../dash/clip'
-import { audioFrames, framing, noteTail } from '../diag/probe'
+import { audioFrames, framing } from '../diag/probe'
 import { mountDemo, type Joined } from './shell'
-import { TailHold } from './tail'
-import { EchoCamera } from './echocam'
-import { videoEcho } from './vecho'
+import { EchoCamera, videoEcho } from './vecho'
 
 const RETURN_POLL_MS = 20
 const RETURN_GIVE_UP_MS = 15_000
@@ -29,6 +27,7 @@ const abs = (): number => performance.timeOrigin + performance.now()
 interface PendingTurn {
   readonly pressAt: number
   readonly liftAt: number
+  /** 실제로 놓은 때 — SDK 가 말끝(pttTailMs)을 보낸 뒤 release() 가 풀린 때 */
   readonly releaseAt: number
   readonly accessMs: number | null
   echoing: boolean
@@ -111,7 +110,7 @@ function echo(j: Joined): () => void {
   const camNote = el('p', 'muted echo-cam-note', 'Turn it on to watch your camera video return through the SFU, next to its simulcast layers.')
   camRow.append(camBtn, camNote)
   slot.append(vTop, box, camRow, vBelow)
-  // 카메라는 페이지 동안 하나 — 처음 켤 때 발행하고 끄고 켜기는 발행을 둔 채 장치만(./echocam.ts 임시 우회)
+  // 카메라는 페이지 동안 발행 하나 — 처음 켤 때 발행하고 끄고 켜기는 setMuted(./vecho.ts EchoCamera)
   const camera = new EchoCamera(client)
   let video: (() => Promise<void>) | null = null
   let camBusy = false
@@ -126,8 +125,6 @@ function echo(j: Joined): () => void {
   let ready = false
   let speaker: string | null = null
   let holding = false
-  // 손을 뗀 뒤 말끝까지 더 보내고 놓는다(./tail.ts — 실측 근거는 그 머리)
-  const tail = new TailHold(() => client.media.tracks.find((t) => t.kind === 'audio')?.mediaStreamTrack ?? null)
   let watch = 0
   // 이번 판 — 누른 때 · 마지막 접근 시간 · 놓은 뒤 되울림을 기다리는 판
   let pressAt: number | null = null
@@ -189,27 +186,30 @@ function echo(j: Joined): () => void {
 
   const down = (): void => {
     void client.media.startAudio().catch(() => undefined)
-    // 말끝을 이어 보내는 동안 다시 눌렀다 — 놓지 않고 그대로 이어 말한다
-    if (tail.hanging) { tail.cancel(); holding = true; return }
     if (!ready || view === 'echoing' || holding) return
+    // 말끝을 보내는 동안(손을 뗐는데 아직 has_permission) 다시 눌렀다 — SDK 가 말끝을 거두고 말을 잇는다(SDK:RULE-FLR-TALK-TAIL) · 같은 판이다
+    if (ptt.state.phase === 'has_permission') {
+      holding = true
+      ptt.press({ source: 'user' }).catch((e: unknown) => { if (e instanceof OxLensError) fail(`Couldn't start talking — ${e.name}`) })
+      return
+    }
     holding = true
     watch++
     pressAt = abs()
     accessMs = null
     fail(null)
-    tail.start()
     ptt.press({ source: 'user' }).catch((e: unknown) => { if (e instanceof OxLensError) fail(`Couldn't start talking — ${e.name}`) })
   }
   const up = (): void => {
     if (!holding) return
     holding = false
-    // 허가 전이면(아직 말을 못 했다) 곧바로 놓는다
-    if (ptt.state.phase !== 'has_permission') { void ptt.release().catch(() => undefined); return }
+    // 허가 전이면(아직 말을 못 했다) SDK 가 곧바로 놓는다. 쥔 채 뗐으면 SDK 가 말끝(pttTailMs)을 보낸 뒤 놓고 그때 release() 가 풀린다(SDK:RULE-FLR-TALK-TAIL)
+    const talked = ptt.state.phase === 'has_permission'
     const liftedAt = performance.now()
     const liftAbs = abs()
-    void tail.finish().then((r) => {
-      noteTail(r)
-      if (r.reason === 'canceled') return
+    void ptt.release().catch(() => undefined).then(() => {
+      // 말끝 중에 다시 눌렀다 — SDK 가 놓지 않고 말을 이었다(같은 판이 이어진다)
+      if (!talked || holding) return
       if (pressAt !== null) {
         if (pending) clearTimeout(pending.expire)
         const expire = setTimeout(() => { if (pending?.expire === expire) pending = null }, TURN_GIVE_UP_MS)
@@ -218,7 +218,6 @@ function echo(j: Joined): () => void {
       }
       // 「목소리가 돌아오기까지」는 손을 뗀 때부터 잰다 — 사람이 느끼는 시점(이어 보낸 시간이 들어간다)
       void watchReturn(liftedAt)
-      void ptt.release().catch(() => undefined)
     })
   }
 
@@ -287,7 +286,6 @@ function echo(j: Joined): () => void {
     watch++
     if (pending) clearTimeout(pending.expire)
     timers.forEach((h) => clearTimeout(h))
-    tail.close()
     offs.forEach((off) => off())
   }
 }

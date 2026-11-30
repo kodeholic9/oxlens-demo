@@ -69,11 +69,6 @@ const WORKER = `onrtctransform = (e) => {
 
 const now = (): number => performance.timeOrigin + performance.now()
 
-/** 말끝 이어 보내기(demo/tail.ts)의 마지막 결과 — 다음 tx 기록에 싣는다 */
-let lastTail: { extraMs: number; reason: string } | null = null
-export function noteTail(r: { extraMs: number; reason: string }): void {
-  lastTail = r
-}
 const taps: Tap[] = []
 const pcs: RTCPeerConnection[] = []
 let worker: Worker | null = null
@@ -339,8 +334,7 @@ export function startDiag(o: { client: OxLensClient; room: Room; userId: string;
       txFrom = null
       const all = taps.filter((t) => t.dir === 'tx').flatMap((t) => t.frames.filter((f) => f.at >= from && f.at <= to + 300))
       // 송신 변환은 인코더 출력을 다 본다 — DTX 동안의 0 바이트 프레임은 망에 나가지 않으므로 따로 센다
-      lastTx = { ms: Math.round(to - from), frames: framesSummary(all.filter((f) => f.bytes > 0)), dtxFrames: all.filter((f) => f.bytes === 0).length, tail: lastTail }
-      lastTail = null
+      lastTx = { ms: Math.round(to - from), frames: framesSummary(all.filter((f) => f.bytes > 0)), dtxFrames: all.filter((f) => f.bytes === 0).length }
       post({ kind: 'tx', demo, room: room.id, user: userId, session, at: Date.now(), talk: lastTx, mic: micSettings() })
     }
   })
