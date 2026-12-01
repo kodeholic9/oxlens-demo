@@ -153,7 +153,7 @@ npm run check:echo
 
 - 프레임은 `RTCRtpScriptTransform` 통과 변환으로 읽는다(그대로 넘긴다). 송신 변환은 트랜시버가 생길 때 걸어야 해서 SDK 가 연결하기 전에 `RTCPeerConnection` 을 감싼다(`site/src/diag/probe.ts`).
 - 기기 지원: `device` 줄의 `support`(RTCRtpScriptTransform · 인코딩 오디오 프레임 · 옛 createEncodedStreams)와 `support` 줄의 `missingStatsFields` · 변환을 건 수. 변환이 없는 기기는 프레임 없이 getStats 만 잰다(Android Chrome 은 141 부터 변환이 있다).
-- **진단 손잡이(A/B)** — 진단 판의 입장 화면에 `Diagnostics (local)` 칸이 보인다: Opus DTX(`createClient({ opusFmtpDefault: { usedtx } })`) · Echo cancellation · Noise suppression · Auto gain control(마이크 `capture` 제약). 모두 SDK 공개 옵션이다. 고른 조합은 브라우저에 기억하고 기록마다 `ab` 로 싣는다(실제 마이크 설정은 `tx.mic` 의 getSettings).
+- **진단 손잡이(A/B)** — 진단 판의 입장 화면에 `Diagnostics (local)` 칸이 보인다: Opus DTX(`createClient({ opusFmtpDefault: { usedtx } })`) · Echo cancellation · Noise suppression · Auto gain control(마이크 `capture` 제약). · Frame tap(`createClient({ frameTap })` — 끄면 SDK 프레임 단위 측정이 없어 probe `frames` 칸 · 말 단위 결과(`talk`)가 비고 에코 계기판의 말 앞뒤 손실이 「—」) · 에코만 Video codec(Auto · H264 · VP8 — 앱 서버가 봇 방을 만들 때 `media_codecs` 로 넘긴다 · Auto 는 싣지 않아 서버 기본). 모두 SDK 공개 옵션 · 방 만들기 칸이다. 고른 조합은 브라우저에 기억하고 기록마다 `ab` 로 싣는다(`frameTap` · 에코면 `codec` 포함 · 실제 마이크 설정은 `tx.mic` 의 getSettings). 화상회의의 코덱은 여전히 방 코드 끝(`-vp8` · `-h264` — 초대받은 사람도 같은 코덱 방에 든다).
 
 ```bash
 tail -f .local/log/diag.jsonl

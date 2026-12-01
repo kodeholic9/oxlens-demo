@@ -355,6 +355,7 @@ a.card:hover { border-color: var(--accent); }
 .diag-ab legend { padding: 0 4px; }
 .enter .diag-ab-item { display: inline-flex; align-items: center; gap: 4px; min-height: 32px; }
 .enter .diag-ab-item input { width: auto; min-height: 0; }
+.enter .diag-ab-item select { font: inherit; color: var(--ink); min-height: 32px; padding: 0 8px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); }
 
 /* 영상 에코 — 폭과 상관없이 두 영상을 좌우로 같은 크기 · 같은 비율(--vecho-ar = 내 카메라 원본 비율 · 스크립트가 넣는다).
    세로 원본이 넓은 화면에서 너무 길어지지 않게 칸 높이를 화면 높이의 70 % 로 묶고 폭을 그 비율로 줄인다(두 칸 같이).

@@ -6,7 +6,7 @@ import { DEMOS, type Demo, type DemoId } from '../catalog'
 import { el, mountChrome } from '../chrome'
 import { Dash, type DashKind } from '../dash/dash'
 import { startDeviceDiag } from '../diag/devices'
-import { startDiag, type Ab } from '../diag/probe'
+import { startDiag, type Ab, type VideoCodec } from '../diag/probe'
 import { Invite } from './invite'
 import { AudioRoute } from './route'
 
@@ -99,10 +99,11 @@ function myUserId(): string {
   return id
 }
 
-async function ticket(demo: DemoId, userId: string, code: string | null, refresh = false): Promise<Ticket> {
+/** codec — 진단 판에서 고른 봇 방 영상 코덱(auto 면 싣지 않는다 · 앱 서버는 진단 판 · 방문자 방일 때만 쓴다) */
+async function ticket(demo: DemoId, userId: string, code: string | null, refresh = false, codec: VideoCodec = 'auto'): Promise<Ticket> {
   const r = await fetch('/token', {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ demo, userId, ...(code ? { code } : {}), ...(refresh ? { refresh } : {}) }),
+    body: JSON.stringify({ demo, userId, ...(code ? { code } : {}), ...(refresh ? { refresh } : {}), ...(codec !== 'auto' ? { codec } : {}) }),
   })
   const body: unknown = await r.json().catch(() => ({}))
   const b = (typeof body === 'object' && body !== null ? body : {}) as Record<string, unknown>
@@ -160,9 +161,10 @@ export function mountDemo(id: DemoId, hooks: DemoHooks): void {
   const abLegend = el('legend', '', 'Diagnostics (local)')
   const AB_KEY = 'oxlens-demo.diag.ab'
   const abSaved = ((): Partial<Ab> => { try { return JSON.parse(localStorage.getItem(AB_KEY) ?? '{}') as Partial<Ab> } catch { return {} } })()
-  const abBoxes = {} as Record<keyof Ab, HTMLInputElement>
+  const abBoxes = {} as Record<'dtx' | 'aec' | 'ns' | 'agc' | 'frameTap', HTMLInputElement>
   abBox.append(abLegend)
-  for (const [k, text] of [['dtx', 'Opus DTX'], ['aec', 'Echo cancellation'], ['ns', 'Noise suppression'], ['agc', 'Auto gain control']] as const) {
+  // Frame tap = SDK frameTap(기본 켬 — SDK 기본과 같게)
+  for (const [k, text] of [['dtx', 'Opus DTX'], ['aec', 'Echo cancellation'], ['ns', 'Noise suppression'], ['agc', 'Auto gain control'], ['frameTap', 'Frame tap']] as const) {
     const lb = el('label', 'diag-ab-item')
     const cb = el('input')
     cb.type = 'checkbox'; cb.name = `ab-${k}`; cb.checked = abSaved[k] ?? true
@@ -170,7 +172,26 @@ export function mountDemo(id: DemoId, hooks: DemoHooks): void {
     abBox.append(lb)
     abBoxes[k] = cb
   }
-  const readAb = (): Ab => ({ dtx: abBoxes.dtx.checked, aec: abBoxes.aec.checked, ns: abBoxes.ns.checked, agc: abBoxes.agc.checked })
+  // 영상 코덱 — 방문자마다 짓는 방(에코 봇 방)만: 방을 만들 때 앱 서버가 media_codecs 로 넘긴다(Auto = 싣지 않음 · 서버 기본).
+  // 나눠 드는 방(화상회의)은 초대받은 사람도 같은 코덱 방에 들어야 하므로 방 코드 끝(-vp8 · -h264)으로 고른다(server/server.mjs mediaCodecsFor)
+  let codecPick: HTMLSelectElement | null = null
+  if (demo.room === 'visitor') {
+    const lb = el('label', 'diag-ab-item')
+    codecPick = el('select')
+    codecPick.name = 'ab-codec'
+    for (const [v, text] of [['auto', 'Auto'], ['h264', 'H264'], ['vp8', 'VP8']] as const) {
+      const o = el('option', '', text)
+      o.value = v
+      codecPick.append(o)
+    }
+    codecPick.value = abSaved.codec === 'h264' || abSaved.codec === 'vp8' ? abSaved.codec : 'auto'
+    lb.append(document.createTextNode('Video codec '), codecPick)
+    abBox.append(lb)
+  }
+  const readAb = (): Ab => ({
+    dtx: abBoxes.dtx.checked, aec: abBoxes.aec.checked, ns: abBoxes.ns.checked, agc: abBoxes.agc.checked, frameTap: abBoxes.frameTap.checked,
+    ...(codecPick ? { codec: codecPick.value as VideoCodec } : {}),
+  })
   void fetch('/diag/config').then((r) => { abBox.hidden = !r.ok }).catch(() => undefined)
   form.append(abBox)
   const join = el('button', 'primary', 'Join')
@@ -221,14 +242,15 @@ export function mountDemo(id: DemoId, hooks: DemoHooks): void {
   }
 
   const enter = async (userId: string, code: string | null): Promise<void> => {
-    let t = await ticket(id, userId, code)
+    // 코덱은 방을 만들 때 정해진다 — 첫 발급에만 싣는다(재발급은 그 방 그대로)
+    let t = await ticket(id, userId, code, false, codecPick && !abBox.hidden ? (codecPick.value as VideoCodec) : 'auto')
     const ab = t.diag ? readAb() : null
     if (ab) { try { localStorage.setItem(AB_KEY, JSON.stringify(ab)) } catch { /* 기억 못 해도 된다 */ } }
-    // DTX 는 SDK 공개 옵션(opusFmtpDefault · 받는 쪽 선호 — SDK 정의서 오디오 인코딩)으로만 바꾼다
+    // DTX 는 SDK 공개 옵션(opusFmtpDefault · 받는 쪽 선호 — SDK 정의서 오디오 인코딩)으로만 바꾼다 · Frame tap 은 SDK frameTap(끄면 프레임 단위 측정 · probe frames 칸 · 말 단위 결과가 없다)
     const c = createClient({
       base: t.base, token: t.token, statsIntervalMs: STATS_INTERVAL_MS,
       ...(hooks.adaptiveStream === undefined ? {} : { adaptiveStream: hooks.adaptiveStream }),
-      ...(ab ? { opusFmtpDefault: { usedtx: ab.dtx ? 1 : 0, useinbandfec: 1 } } : {}),
+      ...(ab ? { opusFmtpDefault: { usedtx: ab.dtx ? 1 : 0, useinbandfec: 1 }, frameTap: ab.frameTap } : {}),
     })
     client = c
     const refresh = async (): Promise<void> => {
@@ -254,7 +276,7 @@ export function mountDemo(id: DemoId, hooks: DemoHooks): void {
     const joinAt = performance.now()
     const r = await c.join(t.roomId, { mode: 'talk' })
     room = r
-    if (t.diag) { try { offs.push(startDiag({ client: c, room: r, userId, demo: id, ab: ab ?? { dtx: true, aec: true, ns: true, agc: true } })) } catch (e) { console.warn('[diag] 계측을 시작하지 못함', e) } }
+    if (t.diag) { try { offs.push(startDiag({ client: c, room: r, userId, demo: id, ab: ab ?? { dtx: true, aec: true, ns: true, agc: true, frameTap: true } })) } catch (e) { console.warn('[diag] 계측을 시작하지 못함', e) } }
     // 지금 마이크 · 소리 경로(Android) — 진단 판이면 장치 바뀜 · 경로 처리를 같이 남긴다
     let devDiag: ReturnType<typeof startDeviceDiag> | null = null
     if (t.diag) { try { devDiag = startDeviceDiag({ client: c, room: r, userId, demo: id }); const d = devDiag; offs.push(() => d.stop()) } catch (e) { console.warn('[diag] 장치 진단을 시작하지 못함', e) } }

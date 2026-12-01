@@ -17,12 +17,19 @@
 // 기록은 앱 서버 POST /diag 로 한 줄씩 보낸다(.local/log/diag.jsonl).
 import type { OxLensClient, RemoteTrack, Room, Talk } from '@oxlens/sdk'
 
+/** 봇 방의 영상 코덱 고르기 — auto 는 서버 기본(방 만들기에 media_codecs 를 싣지 않는다) */
+export type VideoCodec = 'auto' | 'h264' | 'vp8'
+
 /** 진단 손잡이(A/B) — 이 판의 조합을 기록마다 싣는다 */
 export interface Ab {
   readonly dtx: boolean
   readonly aec: boolean
   readonly ns: boolean
   readonly agc: boolean
+  /** SDK frameTap(프레임 단위 측정 — 송수신 인코딩 프레임 통과 변환 · SDK:RULE-DIAG-FRAMES) */
+  readonly frameTap: boolean
+  /** 방문자마다 짓는 방(에코 봇 방)에서만 — 그 방을 만들 때 고른 영상 코덱 */
+  readonly codec?: VideoCodec
 }
 
 type Snap = { readonly t: number; readonly v: Record<string, number> }

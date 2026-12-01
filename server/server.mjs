@@ -72,13 +72,17 @@ async function tokenFor(userId) {
   return (await r.json()).token
 }
 
-// 진단 판 코덱 A/B(화상회의만) — 방 코드 끝이 `-vp8` · `-h264` 이면 그 영상 코덱으로 방을 만든다(연:ROOM.http.CREATE_ROOM `media_codecs` · 방 속성 — 방이 사는 동안 그대로).
-// 코덱이 방 이름에 붙어 있어 H264 방과 VP8 방이 따로 선다. 진단 판이 아니면 이름만 다를 뿐 기본 코덱(H264) 방이다. 서버 지원 밖이면 서버가 1005 로 거절한다.
-const CODEC_SUFFIX = { vp8: 'VP8', h264: 'H264' }
-function mediaCodecsFor(demo, code) {
-  if (!DIAG_FILE || demo !== 'meet') return null
+// 진단 판 코덱 A/B — 고른 영상 코덱으로 방을 만든다(연:ROOM.http.CREATE_ROOM `media_codecs` · 방 속성 — 방이 사는 동안 그대로). 진단 판이 아니면 싣지 않는다(서버 기본).
+//   · 화상회의(나눠 드는 방) — 방 코드 끝이 `-vp8` · `-h264` 이면 그 코덱. 초대받은 사람도 같은 코덱 방에 들도록 코덱이 방 이름에 붙어 H264 방과 VP8 방이 따로 선다
+//   · 에코(봇 방 · 방문자마다 새 방) — 입장 화면 진단 칸의 「Video codec」(토큰 요청 `codec` · 없으면 Auto = 서버 기본). 봇 방도 media_codecs 를 받는다(연:RULE-ROOM-BOT-ROOM 은 room_id · 정원 · 수명만 거절)
+// 서버 지원 밖이면 서버가 1005 로 거절한다.
+const VIDEO_CODEC = { vp8: 'VP8', h264: 'H264' }
+function mediaCodecsFor(demo, code, codec) {
+  if (!DIAG_FILE) return null
+  if (BOT_ROOM[demo]) return codec ? { video: VIDEO_CODEC[codec] } : null
+  if (demo !== 'meet') return null
   const m = /-(vp8|h264)$/.exec(code)
-  return m ? { video: CODEC_SUFFIX[m[1]] } : null
+  return m ? { video: VIDEO_CODEC[m[1]] } : null
 }
 
 async function createRoom(roomId, token, ttl, mediaCodecs = null) {
@@ -90,10 +94,10 @@ async function createRoom(roomId, token, ttl, mediaCodecs = null) {
 }
 
 // 봇 방을 짓는다 — room_id · 정원 · 수명을 싣지 않는다(실으면 1002 · 연:RULE-ROOM-BOT-ROOM). 응답의 room_id 가 그 방이다
-async function createBotRoom(kind, token) {
+async function createBotRoom(kind, token, mediaCodecs = null) {
   const r = await fetch(`${BASE}/rooms`, {
     method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
-    body: JSON.stringify({ name: kind, bot: kind }),
+    body: JSON.stringify({ name: kind, bot: kind, ...(mediaCodecs ? { media_codecs: mediaCodecs } : {}) }),
   })
   const b = await r.json().catch(() => ({}))
   if (!r.ok || typeof b.room_id !== 'string') throw new Error(`rooms ${r.status} ${b.name ?? ''}`.trim())
@@ -150,14 +154,16 @@ async function issue(req, res) {
     }
   }
   if (!botKind && (typeof code !== 'string' || !CODE.test(code))) return json(res, 400, { error: 'code' })
+  const { codec } = body
+  if (codec !== undefined && !Object.hasOwn(VIDEO_CODEC, codec)) return json(res, 400, { error: 'codec' })
   try {
     const token = await tokenFor(userId)
     if (botKind) {
-      const roomId = await createBotRoom(botKind, token)
+      const roomId = await createBotRoom(botKind, token, mediaCodecsFor(demo, null, codec))
       return json(res, 200, { token, base: baseFor(req), roomId, code: roomId, ...(DIAG_FILE ? { diag: true } : {}) })
     }
     const roomId = `${demo}-${code}`
-    await createRoom(roomId, token, ROOM_TTL[demo], mediaCodecsFor(demo, code))
+    await createRoom(roomId, token, ROOM_TTL[demo], mediaCodecsFor(demo, code, codec))
     const chat = CHAT && CHAT_DEMOS.has(demo) ? await seedChat(roomId, userId) : false
     return json(res, 200, { token, base: baseFor(req), roomId, code, ...(chat ? { chat } : {}), ...(DIAG_FILE ? { diag: true } : {}) })
   } catch (e) {
