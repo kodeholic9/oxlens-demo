@@ -22,6 +22,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { chromium } from 'playwright'
+import { cutEchoTail, ECHO_TAIL_BYTES } from '../site/src/dash/echotail.js'
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const LOCAL = join(ROOT, '.local')
@@ -29,8 +30,7 @@ const FRAME_MS = 20
 const TS_PER_MS = 48
 const GAP_MS = 40
 // 봇은 되울림 끝에 Opus 무음 프레임(0xF8 0xFF 0xFE · 3 바이트) 다섯 개와 DTX 표지(TOC 한 바이트) 하나를 붙인다(oxlens-sfu crates/oxbotd echo.rs TAIL · 정:IMPL-OPS-BOT-UNIT 「에코 — 음성」 끝맺음)
-const TAIL_SILENCE = 5
-const TAIL_DTX = 1
+// 떼는 규칙은 계기판과 같은 한 곳(site/src/dash/echotail.js) — 정확히 그 꼴일 때만 뗀다
 
 function arg(name, d) {
   const i = process.argv.indexOf(name)
@@ -267,13 +267,12 @@ for (const run of runs) {
       const frames = await page.evaluate(() => window.__frames.splice(0))
       // 보낸 쪽은 변환이 인코더 출력을 다 본다 — DTX 동안 인코더가 내는 0 바이트 프레임은 망에 나가지 않으므로 뺀다(실측: 3s 말에 30개 · 빼면 봇이 받은 수와 같다)
       const sent = measure(frames.filter((f) => f.dir === 'tx' && f.bytes > 0 && f.at >= pressAt && f.at <= releaseAt + 500), false)
-      // 받은 되울림 — seq 차례로 놓고 끝맺음(맨 끝 DTX 표지 1 바이트 · 그 앞 무음 프레임 3 바이트 다섯)을 떼어 센다
+      // 받은 되울림 — seq 차례로 놓고 끝맺음(무음 프레임 3 바이트 다섯 뒤 맨 끝 DTX 표지 1 바이트)이 정확히 그 꼴이면 뗀다
       // 받는 창은 손을 뗀 때부터 — 봇은 내가 놓은 뒤에야 말하고 첫 프레임이 놓은 때를 읽기 전에 닿을 수 있다(실측 5ms)
-      const rx = inSeqOrder(frames.filter((f) => f.dir === 'rx' && f.at > liftAt && f.at <= idleAt + 1000))
-      let dtx = 0
-      if (rx.length && rx[rx.length - 1].bytes === 1) { rx.pop(); dtx++ }
-      let silence = 0
-      while (silence < TAIL_SILENCE && rx.length && rx[rx.length - 1].bytes === 3) { rx.pop(); silence++ }
+      const rxAll = inSeqOrder(frames.filter((f) => f.dir === 'rx' && f.at > liftAt && f.at <= idleAt + 1000))
+      const cut = cutEchoTail(rxAll)
+      const rx = cut ?? rxAll
+      const tailAt = rxAll.slice(-ECHO_TAIL_BYTES.length).map((f) => f.bytes).join(',')
       const got = measure(rx, true)
       const diff = got.ms - sent.ms
       const why = []
@@ -285,13 +284,13 @@ for (const run of runs) {
       if (got.seqBreaks) why.push(`seq 끊김 ${got.seqBreaks}`)
       if (got.back) why.push(`RTP 시각 역행 · 제자리 ${got.back}`)
       if (got.empty) why.push(`빈 프레임 ${got.empty}`)
-      if (echoed && (silence !== TAIL_SILENCE || dtx !== TAIL_DTX)) why.push(`끝맺음 무음 ${silence}/${TAIL_SILENCE} · DTX 표지 ${dtx}/${TAIL_DTX}`)
+      if (echoed && !cut) why.push(`끝맺음 꼴 아님 — 끝 ${ECHO_TAIL_BYTES.length} 프레임 바이트 ${tailAt}(기대 ${ECHO_TAIL_BYTES.join(',')})`)
       const pm = pausesMismatch(sent.pauses, got.pauses)
       if (pm) why.push(pm)
       if (why.length) failed = true
       rows.push({
         말: `${sec}s`, 이어보냄: `${Math.round(releaseAt - liftAt)}ms`, 보낸: `${sent.n} · ${sent.ms}ms`, 받은: `${got.n} · ${got.ms}ms`, 차: `${diff}ms`,
-        쉼: `${got.pauses.length}/${sent.pauses.length}`, 빠짐: got.seqBreaks + got.back + got.empty, 끝맺음: `${silence}+${dtx}`,
+        쉼: `${got.pauses.length}/${sent.pauses.length}`, 빠짐: got.seqBreaks + got.back + got.empty, 끝맺음: cut ? '5+1' : '없음',
         돌아오기: Number.isFinite(got.firstAt) ? `${Math.round(got.firstAt - releaseAt)}ms` : '—',
         판정: why.length ? `실패 — ${why.join(' · ')}` : '통과',
       })

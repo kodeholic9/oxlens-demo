@@ -6,6 +6,8 @@
 //   · 그 사이에서 모자란 수 → 중간 손실(프레임)
 // 손실 길이는 RTP 시각(48 kHz)으로 낸다 — 쉼(DTX)으로 건너뛴 시간까지 말한 시간으로 센다.
 // 이 값은 인코더가 낸 뒤의 손실이다. 마이크 · 음성 처리 단에서 보내기 전에 잘린 말은 이 맞대기로 보이지 않는다.
+// 봇이 끝에 붙인 끝맺음(무음 다섯 + DTX 표지 · ./echotail.js)은 맞대기 전에 뗀다 — 정확히 그 꼴일 때만.
+import { cutEchoTail } from './echotail.js'
 
 export interface Frame {
   readonly ts: number
@@ -30,8 +32,6 @@ export interface Clip {
 
 const TS_PER_MS = 48
 const FRAME_MS = 20
-/** 봇이 되울림 끝에 붙이는 Opus 무음 프레임(0xF8 0xFF 0xFE · 3 바이트) 수 — oxlens-sfu crates/oxbotd echo.rs TAIL_SILENCE_FRAMES */
-const TAIL_SILENCE = 5
 
 function unwrap(values: readonly number[], mod: number): number[] {
   const out: number[] = []
@@ -58,9 +58,7 @@ export function measureClip(sentIn: readonly Frame[], gotIn: readonly Frame[]): 
     const seqs = unwrap(got.map((f) => f.seq as number), 65_536)
     got = seqs.map((s, i) => [s, i] as const).sort((a, b) => a[0] - b[0]).map(([, i]) => got[i] as Frame)
   }
-  let silence = 0
-  while (silence < TAIL_SILENCE && got.length && (got[got.length - 1] as Frame).bytes === 3) { got.pop(); silence++ }
-  got = got.filter((f) => f.bytes > 0)
+  got = (cutEchoTail(got) ?? got).filter((f) => f.bytes > 0)
   if (!sent.length || !got.length) return null
   const sts = unwrap(sent.map((f) => f.ts), 2 ** 32)
   const gts = unwrap(got.map((f) => f.ts), 2 ** 32)
