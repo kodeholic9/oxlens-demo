@@ -8,6 +8,13 @@
 //   · 받은 프레임 도착 간격 분포(p50 · p95 · max · >40ms · >100ms) · RTP 시각 빈틈 · seq 끊김 · 빈 프레임 — RTCRtpScriptTransform 통과 변환으로 읽는다(프레임은 그대로 넘긴다)
 //   · 내가 누르는 동안 보낸 프레임의 간격 분포(송신 쪽)
 //   · 기기 — UA · 입출력 장치 · 마이크 설정 · AudioContext 출력 지연
+//   · 재생 단계(20261201 — Android 에서 받아 디코딩까지 했는데 안 들린 판을 가르지 못해 더함) — 남의 발언 한 번마다
+//     디코딩된 소리 크기(inbound-rtp totalAudioEnergy · totalSamplesDuration 차 → 평균 dBFS · 무음이면 -120) ·
+//     그 수신 트랙을 재생하는 audio 요소(srcObject 의 트랙 id 로 찾는다)의 paused · muted · volume · readyState · sinkId · 발언 동안 currentTime 이 나아간 ms(0 이면 재생이 멎음 — 크기는 벽시계와 다를 수 있다: 소리가 없는 동안 멈췄다 따라잡는다 · 맥 크로뮴 실측 8.5s 발언에 18.1s) ·
+//     SDK 재생 허용(client.media.audio.playbackAllowed) · 출력 장치 목록 · 그때 PTT 마이크 상태(hot · hot_standby · cold) ·
+//     내 발언(tx)이 마이크를 쉬던 데서(cold) 새로 열었는지(micFrom — Android Chrome 은 첫 입력 스트림을 열 때 통신 장치를 고른 뒤 통화 모드를 켜고, 마지막 입력 스트림을 닫으면 끈다:
+//     Chromium media/audio/android/audio_manager_android.cc MakeAudioInputStream · ReleaseInputStream)
+//     ★스피커로 실제 나간 소리는 웹에서 못 잰다 — 디코딩된 소리 크기와 재생 요소 상태까지가 이 칸의 끝이다. AudioContext 는 새로 만들지 않는다(Android 에서 출력 스트림을 하나 더 열어 경로에 끼어든다)
 // 기록은 앱 서버 POST /diag 로 한 줄씩 보낸다(.local/log/diag.jsonl).
 // 프레임 통과 변환(installTap)만은 진단 판이 아니어도 에코 페이지가 건다 — 계기판의 말 앞뒤 손실(dash/clip.ts)이 보낸 · 돌아온 프레임을 읽는다(framing · audioFrames).
 import type { OxLensClient, Room } from '@oxlens/sdk'
@@ -49,6 +56,7 @@ const TAIL_AFTER_MS = 1000
 const FIELDS = [
   'concealedSamples', 'silentConcealedSamples', 'concealmentEvents', 'insertedSamplesForDeceleration', 'removedSamplesForAcceleration',
   'jitterBufferDelay', 'jitterBufferEmittedCount', 'jitterBufferTargetDelay', 'totalSamplesReceived', 'packetsReceived', 'packetsLost',
+  'totalAudioEnergy', 'totalSamplesDuration',
 ] as const
 
 const WORKER = `onrtctransform = (e) => {
@@ -217,15 +225,41 @@ function statsDelta(a: Record<string, number> | null, b: Record<string, number> 
     jbMs: emitted > 0 ? round((d('jitterBufferDelay') / emitted) * 1000) : null,
     jbTargetMs: emitted > 0 ? round((d('jitterBufferTargetDelay') / emitted) * 1000) : null,
     packets: d('packetsReceived'), lost: d('packetsLost'), jitterMs: round((b['jitter'] ?? 0) * 1000),
+    levelDbfs: levelDbfs(d('totalAudioEnergy'), d('totalSamplesDuration')),
     raw: Object.fromEntries([...FIELDS].map((k) => [k, round(d(k), 4)])),
   }
 }
+
+/** 디코딩된 소리의 평균 크기 — totalAudioEnergy 는 (표본² × 표본 길이)의 합이라 길이로 나누면 평균 제곱(W3C webrtc-stats) · 무음은 -120 · 길이가 없으면 null */
+function levelDbfs(energy: number, dur: number): number | null {
+  if (!(dur > 0)) return null
+  return energy > 0 ? round(10 * Math.log10(energy / dur)) : -120
+}
+
+/** 그 수신 트랙을 재생하는 audio 요소 — srcObject 의 오디오 트랙 id 로 찾는다(표준 DOM 만) */
+function playerOf(trackId: string | undefined): HTMLAudioElement | null {
+  if (!trackId) return null
+  for (const a of document.querySelectorAll('audio')) if ((a.srcObject as MediaStream | null)?.getAudioTracks?.().some((t) => t.id === trackId)) return a
+  return null
+}
+
+function playerState(a: HTMLAudioElement | null, ctFrom: number | null): Record<string, unknown> | null {
+  if (!a) return null
+  const sink = (a as HTMLAudioElement & { sinkId?: string }).sinkId
+  return {
+    paused: a.paused, muted: a.muted, volume: a.volume, readyState: a.readyState, ended: a.ended, sinkId: sink === undefined ? null : sink || 'default',
+    advancedMs: ctFrom === null ? null : Math.round((a.currentTime - ctFrom) * 1000),
+  }
+}
+
+let outputs: string[] | null = null
 
 async function device(): Promise<Record<string, unknown>> {
   const out: Record<string, unknown> = { ua: navigator.userAgent }
   try {
     const list = await navigator.mediaDevices.enumerateDevices()
     out['outputs'] = list.filter((d) => d.kind === 'audiooutput').map((d) => d.label || d.deviceId.slice(0, 8))
+    outputs = out['outputs'] as string[]
     out['inputs'] = list.filter((d) => d.kind === 'audioinput').map((d) => d.label || d.deviceId.slice(0, 8))
   } catch { /* 장치 목록 없음 */ }
   try {
@@ -299,21 +333,25 @@ export function startDiag(o: { client: OxLensClient; room: Room; userId: string;
   // 내 발언(송신) — 허가 ~ 놓기
   let txFrom: number | null = null
   let lastTx: Record<string, unknown> | null = null
+  // 말하기 전 마이크 상태 — 허가 순간에 「쉬던 마이크를 새로 열었나(cold)」를 적는다
+  let micIdle: string | null = room.ptt.state.mic ?? null
+  let micFrom: string | null = null
   const offState = room.ptt.on('state', (s) => {
-    if (s.phase === 'has_permission' && txFrom === null) txFrom = now()
+    if (s.phase !== 'has_permission' && txFrom === null && s.phase !== 'pending_request' && s.phase !== 'queued') micIdle = s.mic ?? null
+    if (s.phase === 'has_permission' && txFrom === null) { txFrom = now(); micFrom = micIdle }
     else if (s.phase !== 'has_permission' && txFrom !== null) {
       const from = txFrom
       const to = now()
       txFrom = null
       const all = taps.filter((t) => t.dir === 'tx').flatMap((t) => t.frames.filter((f) => f.at >= from && f.at <= to + 300))
       // 송신 변환은 인코더 출력을 다 본다 — DTX 동안의 0 바이트 프레임은 망에 나가지 않으므로 따로 센다
-      lastTx = { ms: Math.round(to - from), frames: framesSummary(all.filter((f) => f.bytes > 0)), dtxFrames: all.filter((f) => f.bytes === 0).length }
+      lastTx = { ms: Math.round(to - from), frames: framesSummary(all.filter((f) => f.bytes > 0)), dtxFrames: all.filter((f) => f.bytes === 0).length, micFrom }
       post({ kind: 'tx', demo, room: room.id, user: userId, session, at: Date.now(), talk: lastTx, mic: micSettings() })
     }
   })
 
   // 남의 발언 한 번(무전 슬롯) — speaker 시작 ~ 끝 → 1.2초 뒤 정리(끝 자르기 창이 찰 때까지)
-  let talk: { speaker: string; from: number; snap: Record<string, number> | null; tapId: number } | null = null
+  let talk: { speaker: string; from: number; snap: Record<string, number> | null; tapId: number; ct: number | null; mic: string | null } | null = null
   const offSpeaker = room.ptt.on('speaker', (e) => {
     const at = now()
     if (talk && e.userId !== talk.speaker) {
@@ -331,12 +369,17 @@ export function startDiag(o: { client: OxLensClient; room: Room; userId: string;
           body: statsDelta(t.snap ?? near(t.tapId, t.from), near(t.tapId, lastAt)),
           tail: statsDelta(near(t.tapId, lastAt - TAIL_BEFORE_MS), near(t.tapId, lastAt + TAIL_AFTER_MS)),
           myLastTalk: lastTx, mic: micSettings(),
+          playout: {
+            player: playerState(playerOf((tp.x as RTCRtpReceiver).track?.id), t.ct),
+            players: document.querySelectorAll('audio').length,
+            allowed: o.client.media.audio.playbackAllowed, outputs, micAtStart: t.mic, micNow: room.ptt.state.mic ?? null,
+          },
         })
       }, TAIL_AFTER_MS + 200)
     }
     if (e.userId && e.userId !== userId) {
       const tp = slotTap()
-      if (tp) talk = { speaker: e.userId, from: at, snap: near(tp.id, at), tapId: tp.id }
+      if (tp) talk = { speaker: e.userId, from: at, snap: near(tp.id, at), tapId: tp.id, ct: playerOf((tp.x as RTCRtpReceiver).track?.id)?.currentTime ?? null, mic: room.ptt.state.mic ?? null }
       else console.debug('[diag] 무전 슬롯 오디오 수신을 못 찾음', { receivers: audioReceivers().map(label), tracks: room.tracks.map((x) => [x.type, x.kind, x.mediaStreamTrack?.id]) })
     }
   })

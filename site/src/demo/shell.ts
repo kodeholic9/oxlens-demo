@@ -60,6 +60,12 @@ export interface DemoHooks {
   dash: DashKind
   /** 에코처럼 보낸 · 돌아온 음성 프레임을 읽어야 하는 데모 — 진단 판이 아니어도 프레임 통과 변환을 건다(diag/probe.ts installTap) */
   frames?: boolean
+  /**
+   * SDK adaptiveStream(받는 영상 요소의 가시성 · 크기로 층 · 멈춤을 SDK 가 대신 고름) — 없으면 SDK 기본(켬).
+   * 에코는 끈다: 받는 영상이 봇 트랙 하나이고 층은 봇 명령으로 고른다. 켜 두면 폰에서 말하려고 버튼까지 내려갈 때 돌아온 영상 칸이 화면 밖이라 SDK 가 멈춤을 내고
+   * 서버가 그 줄을 내려 영상이 끊긴다(202612/20261201a 영상 멈춤 · 선례 202611/20261129a ⑤ 영상 에코 수신 클라이언트 adaptiveStream: false)
+   */
+  adaptiveStream?: boolean
 }
 
 /** 화면에 그대로 보일 문구를 든 오류 */
@@ -223,7 +229,11 @@ export function mountDemo(id: DemoId, hooks: DemoHooks): void {
     const ab = t.diag ? readAb() : null
     if (ab) { try { localStorage.setItem(AB_KEY, JSON.stringify(ab)) } catch { /* 기억 못 해도 된다 */ } }
     // DTX 는 SDK 공개 옵션(opusFmtpDefault · 받는 쪽 선호 — SDK 정의서 오디오 인코딩)으로만 바꾼다
-    const c = createClient({ base: t.base, token: t.token, statsIntervalMs: STATS_INTERVAL_MS, ...(ab ? { opusFmtpDefault: { usedtx: ab.dtx ? 1 : 0, useinbandfec: 1 } } : {}) })
+    const c = createClient({
+      base: t.base, token: t.token, statsIntervalMs: STATS_INTERVAL_MS,
+      ...(hooks.adaptiveStream === undefined ? {} : { adaptiveStream: hooks.adaptiveStream }),
+      ...(ab ? { opusFmtpDefault: { usedtx: ab.dtx ? 1 : 0, useinbandfec: 1 } } : {}),
+    })
     client = c
     const refresh = async (): Promise<void> => {
       t = await ticket(id, userId, t.code, demo.room === 'visitor')

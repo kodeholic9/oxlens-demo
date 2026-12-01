@@ -123,7 +123,7 @@ export class Dash {
   private readonly other = el('dl', 'kv')
   private readonly note = el('p', 'dash-note muted')
   private readonly connMarks = el('span', 'conn')
-  private readonly connState = el('dl', 'kv')
+  private readonly connState = el('dl', 'kv kv-stack')
   private readonly connLog = el('ol', 'conn-log mono')
   private readonly conn = new ConnWatch(() => this.render())
   private readonly views = new Map<string, ServerView>()
@@ -406,29 +406,43 @@ export class Dash {
     this.renderOther()
   }
 
-  /** 연결 상태 표 · 사건 시간줄 — 사람 말로 쓰고 SDK 원값은 괄호로 */
+  /**
+   * 연결 상태 표 · 사건 시간줄 — 사람 말을 윗줄에, SDK 원값 · 서버 · 방 id 는 아랫줄(작은 회색)에.
+   * 라벨은 짧게 두고(긴 id 를 라벨에 넣지 않는다) 좁은 칸에서는 라벨 위 · 값 아래로 쌓는다(.kv-stack) · 값은 ` · ` 마디에서만 줄을 바꾼다(부장님 20261201 「이 영역이 읽기 불편해. 우측열이 거시기해」)
+   */
   private renderConn(): void {
     const c = this.conn
-    const rows: [string, string][] = []
+    const rows: [string, string, (string | undefined)?][] = []
     const sig = c.sigState
-    rows.push(['Signaling (WebSocket)', sig ? `${sessionText(sig)} (${sig}${c.recovering ? ' · recovering' : ''}${c.sigReason ? ` · ${sig === 'active' ? 'last reason ' : ''}${c.sigReason}` : ''})` : '—'])
+    rows.push(['Signaling (WebSocket)', sig ? sessionText(sig) : '—', sig ? `${sig}${c.recovering ? ' · recovering' : ''}${c.sigReason ? ` · ${sig === 'active' ? 'last reason ' : ''}${c.sigReason}` : ''}` : undefined])
     rows.push(['Reconnects', `${c.reconnects}${c.lastReconnectMs !== null ? ` · last took ${c.lastReconnectMs} ms` : ''}`])
     if (!c.links.size) rows.push(['Media', 'Not connected yet'])
     for (const [server, l] of c.links) {
       const i = l.info
-      rows.push([`Media · ${server}`, `${linkText(i.state)} (${i.state} · rung ${i.rung} · attempt ${i.attempt}${i.cause ? ` · ${i.cause}` : ''}) · since ${clock(i.since)}`])
-      if (l.recoveries) rows.push([`Media recoveries · ${server}`, `${l.recoveries} · last took ${l.lastRecoveryMs ?? '—'} ms`])
+      rows.push(['Media', `${linkText(i.state)} · since ${clock(i.since)}`, `${server} · ${i.state} · rung ${i.rung} · attempt ${i.attempt}${i.cause ? ` · ${i.cause}` : ''}`])
+      if (l.recoveries) rows.push(['Media recoveries', `${l.recoveries} · last took ${l.lastRecoveryMs ?? '—'} ms`, server])
     }
     const pc = (s: PcState | null): string => (s ? `ICE ${s.ice ?? '—'} · DTLS ${s.dtls ?? '—'} · pair ${s.pair ?? '—'}` : '—')
     if (this.client?.session.pcMode === '1pc') rows.push(['Peer connection', pc(c.pub ?? c.sub)])
     else rows.push(['Publish PC', pc(c.pub)], ['Subscribe PC', pc(c.sub)])
-    for (const r of c.roomRows()) rows.push([`Room · ${r.id}`, `${roomText(r.state)} (${r.state} · link ${r.link}${r.rebuilding ? ' · rebuilding' : ''})`])
+    for (const r of c.roomRows()) rows.push(['Room', roomText(r.state), `${r.id} · ${r.state} · link ${r.link}${r.rebuilding ? ' · rebuilding' : ''}`])
     const r = c.rate
     const waiting = (t: number | null, what: string): string => (t !== null ? ` · waiting for ${what} ${((Date.now() - t) / 1000).toFixed(0)} s` : '')
     rows.push(['Packets in (last 1 s)', `audio ${r.audioIn ?? '—'} · video ${r.videoIn ?? '—'}${waiting(c.waitingFlowSince, 'media')}`])
     rows.push(['Packets out (last 1 s)', `audio ${r.audioOut ?? '—'} · video ${r.videoOut ?? '—'}`])
     if (r.decoded !== null) rows.push(['Video frames decoded (last 1 s)', `${r.decoded}${waiting(c.waitingDecodeSince, 'video')}`])
-    this.connState.replaceChildren(...rows.flatMap(([k, v]) => [el('dt', '', k), el('dd', 'mono', v)]))
+    // ` · ` 마디 하나는 한 덩어리(줄바꿈 없음) — 마디 사이에서만 줄을 바꾼다
+    const segs = (text: string, cls: string): HTMLElement => {
+      const line = el('span', cls)
+      text.split(' · ').forEach((part, n) => { if (n) line.append(' · '); line.append(el('span', 'kv-seg', part)) })
+      return line
+    }
+    this.connState.replaceChildren(...rows.flatMap(([k, v, sub]) => {
+      const dd = el('dd', 'mono')
+      dd.append(segs(v, 'kv-main'))
+      if (sub) dd.append(segs(sub, 'kv-sub'))
+      return [el('dt', '', k), dd]
+    }))
     const items = [...c.events].reverse().map((e) => {
       const li = el('li', 'conn-ev')
       li.dataset['kind'] = e.kind

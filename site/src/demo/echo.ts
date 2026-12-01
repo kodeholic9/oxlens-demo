@@ -286,4 +286,4 @@ function echo(j: Joined): () => void {
   }
 }
 
-mountDemo('echo', { onJoined: echo, dash: 'echo', frames: true })
+mountDemo('echo', { onJoined: echo, dash: 'echo', frames: true, adaptiveStream: false })

@@ -4,6 +4,8 @@
 //   npm run check:echo -- --app <URL> [--material tone|speech|both] [--lengths 1,3,8] [--speech-lengths 3,8] [--headed]
 //   npm run check:echo -- --camera           카메라를 켠 판 — 「카메라 켜기」로 simulcast 영상을 보내고 에코 봇이 되돌린 영상을 받는 채 같은 기준으로 잰다.
 //     더해서 소리 내는 audio 요소가 하나인지 · 돌아온 영상의 FPS 가 0 보다 큰지 본다
+//   npm run check:echo -- --camera --mobile  폰 꼴(384×693 · 터치 · DPR 2.8 · Android 자동 재생 정책)로 같은 판 — 사람처럼 버튼까지 내려 누르면 돌아온 영상 칸이 화면 위로 밀려난다.
+//     그 상태에서 돌아온 영상이 계속 오는지(받은 프레임 수가 판 내내 는다) 본다 — 받는 쪽이 「안 보임」으로 멈춤을 내면 빨강(202612/20261201a 영상 멈춤)
 // 방법: 크로뮴 가짜 마이크에 재료를 넣고 에코 방에서 N 초 누르고 말한 뒤 놓는다. 재료 둘(재료마다 브라우저를 따로 띄운다 — 가짜 마이크 파일은 띄울 때 정해진다):
 //   · tone   — 연속 음(440Hz). 쉼이 없어 DTX 를 타지 않는다 — 길이 · 끝 잘림을 가장 곧게 본다
 //   · speech — 쉼이 든 말소리(맥이면 say 로 지은 한국어 말 · 아니면 음절 꼴 음 묶음). 무전 프로필은 DTX(usedtx=1)라 쉼마다 RTP 시각이 뛴다 — 실제 말과 같은 길을 탄다
@@ -210,6 +212,7 @@ function pausesMismatch(sent, got) {
 const APP = appUrl()
 const MATERIAL = arg('--material', 'both')
 const CAMERA = process.argv.includes('--camera')
+const MOBILE = process.argv.includes('--mobile')
 const runs = []
 if (MATERIAL === 'tone' || MATERIAL === 'both') {
   const lengths = arg('--lengths', '1,3,8').split(',').map(Number).filter((x) => x > 0)
@@ -222,13 +225,17 @@ if (MATERIAL === 'speech' || MATERIAL === 'both') {
 
 let failed = false
 for (const run of runs) {
-  console.log(`에코 확인 — ${APP}/demo/echo/ · 재료 ${run.name} · 말 길이 ${run.lengths.join(' · ')} s${CAMERA ? ' · 카메라 켬' : ''}`)
+  console.log(`에코 확인 — ${APP}/demo/echo/ · 재료 ${run.name} · 말 길이 ${run.lengths.join(' · ')} s${CAMERA ? ' · 카메라 켬' : ''}${MOBILE ? ' · 폰 꼴 384×693' : ''}`)
   const browser = await chromium.launch({
     headless: !process.argv.includes('--headed'),
-    args: ['--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream', `--use-file-for-fake-audio-capture=${run.file}`, '--autoplay-policy=no-user-gesture-required'],
+    // 폰 꼴은 Android Chrome 의 자동 재생 정책 그대로(사용자 활성화가 있어야 소리 재생 — 데스크톱은 미디어 참여 점수로 풀려 숨는다)
+    args: ['--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream', `--use-file-for-fake-audio-capture=${run.file}`, `--autoplay-policy=${MOBILE ? 'document-user-activation-required' : 'no-user-gesture-required'}`],
   })
   try {
-    const ctx = await browser.newContext({ ignoreHTTPSErrors: true, permissions: CAMERA ? ['microphone', 'camera'] : ['microphone'], viewport: { width: 1200, height: 900 } })
+    const ctx = await browser.newContext({
+      ignoreHTTPSErrors: true, permissions: CAMERA ? ['microphone', 'camera'] : ['microphone'],
+      ...(MOBILE ? { viewport: { width: 384, height: 693 }, deviceScaleFactor: 2.8125, isMobile: true, hasTouch: true } : { viewport: { width: 1200, height: 900 } }),
+    })
     await ctx.addInitScript(tapScript)
     const page = await ctx.newPage()
     const errors = []
@@ -246,6 +253,9 @@ for (const run of runs) {
       await page.waitForFunction(() => { const v = document.querySelector('.vecho-side.back video'); return !!v && v.videoWidth > 0 }, null, { timeout: 40_000, polling: 200 })
       console.log(`  카메라 켬 — 돌아온 영상 ${await page.evaluate(() => { const v = document.querySelector('.vecho-side.back video'); return `${v.videoWidth}×${v.videoHeight}` })}`)
     }
+    // 돌아온 영상 프레임 수 — 판 앞뒤로 견준다(말하려고 버튼까지 내려가면 영상 칸은 화면 밖이 된다 · 그래도 계속 와야 한다)
+    const backFrames = () => page.evaluate(() => { const v = document.querySelector('.vecho-side.back video'); return { n: v?.getVideoPlaybackQuality?.().totalVideoFrames ?? 0, src: !!v?.srcObject, top: Math.round(v?.getBoundingClientRect().top ?? 0) } })
+    const framesBefore = CAMERA ? await backFrames() : null
 
     const rows = []
     for (const sec of run.lengths) {
@@ -299,12 +309,14 @@ for (const run of runs) {
     console.table(rows)
     if (CAMERA) {
       // 소리 내는 audio 요소 — 되울림(무전 슬롯) 하나여야 한다 · 돌아온 영상은 흐르고 있어야 한다
-      const outs = await page.evaluate(() => [...document.querySelectorAll('audio')].map((a) => ({ muted: a.muted, volume: a.volume, live: !!a.srcObject?.getAudioTracks?.().some((t) => t.readyState === 'live') })))
-      const audible = outs.filter((o) => o.live && !o.muted && o.volume > 0)
+      const outs = await page.evaluate(() => [...document.querySelectorAll('audio')].map((a) => ({ muted: a.muted, volume: a.volume, paused: a.paused, live: !!a.srcObject?.getAudioTracks?.().some((t) => t.readyState === 'live') })))
+      const audible = outs.filter((o) => o.live && !o.muted && !o.paused && o.volume > 0)
       const fps = Number(await page.evaluate(() => document.querySelector('.vecho-recv dd[data-k="FPS"]')?.textContent ?? '0'))
-      const ok = audible.length === 1 && fps > 0
+      const after = await backFrames()
+      const flowing = !!framesBefore && after.src && after.n > framesBefore.n
+      const ok = audible.length === 1 && fps > 0 && flowing
       if (!ok) failed = true
-      console.log(`  소리 내는 audio ${audible.length} · 돌아온 영상 FPS ${fps} — ${ok ? '통과' : '실패'}`, JSON.stringify(outs))
+      console.log(`  소리 내는 audio ${audible.length} · 돌아온 영상 FPS ${fps} · 판 동안 받은 프레임 ${framesBefore?.n ?? '—'} → ${after.n}(칸 위 끝 ${after.top}px · srcObject ${after.src ? '있음' : '없음'}) — ${ok ? '통과' : '실패'}`, JSON.stringify(outs))
     }
     if (errors.length) { failed = true; console.log('콘솔 오류 —', errors) }
     await page.click('.live button:has-text("Leave")').catch(() => undefined)

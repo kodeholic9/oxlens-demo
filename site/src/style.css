@@ -217,6 +217,14 @@ a.card:hover { border-color: var(--accent); }
 .kv { display: grid; grid-template-columns: auto 1fr; gap: 2px 12px; margin: 0 0 12px; font-size: 0.85rem; }
 .kv dt { color: var(--muted); }
 .kv dd { margin: 0; text-align: right; }
+/* 연결 상태 표 — 라벨 위 · 값 아래로 쌓는다(좁은 상세 칸 · 폰) · 값은 마디(.kv-seg) 사이에서만 줄바꿈 · 아랫줄은 SDK 원값 · id */
+.kv.kv-stack { grid-template-columns: minmax(0, 1fr); gap: 0; }
+.kv-stack dt { margin-top: 8px; }
+.kv-stack dt:first-child { margin-top: 0; }
+.kv-stack dd { text-align: left; min-width: 0; }
+.kv-stack .kv-main, .kv-stack .kv-sub { display: block; }
+.kv-stack .kv-sub { color: var(--muted); font-size: 0.75rem; }
+.kv-stack .kv-seg { white-space: nowrap; }
 
 @media (min-width: 640px) {
   .cards { grid-template-columns: repeat(2, minmax(0, 1fr)); }
