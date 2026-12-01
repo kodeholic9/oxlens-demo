@@ -121,8 +121,12 @@ const PRESS_WAIT: Duration = Duration::from_secs(5);
 /// 되울림 끝에 붙이는 무음 프레임 — Opus 20ms CELT 무음(TOC 0xF8 · 0xFF 0xFE) 다섯 개.
 /// 까닭(실측 · 20261129 부장님 Android Chrome 판): 스트림이 말 도중 뚝 끊기면 듣는 쪽 NetEQ 가 마지막 소리를 늘여 메운다 — 끝난 뒤 1초 안에 소리 있는 메움 160~530ms(코맹맹이 꼬리).
 /// 무음으로 끝나면 메움도 무음이다. 선례: Discord 음성 봇 규약 「멈추기 전 무음 다섯 프레임(0xF8 0xFF 0xFE) — 원치 않는 Opus 보간을 막는다」
+/// ★맨 끝에 DTX 표지 하나(TOC 한 바이트 0xF8 — 프레임 길이 0 · RFC 6716 §3.2.1)를 더 보낸다 — 무음 다섯만이면 마지막 디코딩이 말소리 프레임이라 듣는 쪽 NetEQ 가 끊긴 뒤를 손실 메움으로 세어 「소리 있는 메움」 27~35ms 가 남는다.
+/// 표지가 있으면 끊긴 뒤를 디코더의 편안한 잡음으로 채운다(RFC 7587 §3.1.3) — 에코 봇 방의 봇 유닛 oxbotd 와 같은 끝맺음(정:IMPL-OPS-BOT-UNIT 「에코 — 음성」 · context 202612/20261201a J69 · J70)
 const TAIL_SILENCE: [u8; 3] = [0xF8, 0xFF, 0xFE];
 pub const TAIL_SILENCE_FRAMES: usize = 5;
+const TAIL_DTX: [u8; 1] = [0xF8];
+pub const TAIL: [&[u8]; TAIL_SILENCE_FRAMES + 1] = [&TAIL_SILENCE, &TAIL_SILENCE, &TAIL_SILENCE, &TAIL_SILENCE, &TAIL_SILENCE, &TAIL_DTX];
 /// RFC 6464 음량 — 127 = 무음
 const SILENT_LEVEL: u8 = 127;
 
@@ -414,8 +418,8 @@ async fn echo_back(
         }
         sent += 1;
     }
-    for _ in 0..TAIL_SILENCE_FRAMES {
-        let f = OutFrame { data: Bytes::from_static(&TAIL_SILENCE), duration: FRAME, keyframe: true, audio_level: Some(SILENT_LEVEL) };
+    for b in TAIL {
+        let f = OutFrame { data: Bytes::from_static(b), duration: FRAME, keyframe: true, audio_level: Some(SILENT_LEVEL) };
         if track.write(f).await.is_err() {
             break;
         }
@@ -469,6 +473,13 @@ mod tests {
         let g = gaps(&[h(0), h(960), h(960 + 19_200), h(960 + 19_200), h(100), h(100 + 240_000), h(100 + 240_000 + 960)]);
         let ms: Vec<u128> = g.iter().map(Duration::as_millis).collect();
         assert_eq!(ms, vec![20, 400, 20, 20, 1_000, 20, 20]);
+    }
+
+    #[test]
+    fn the_ending_is_five_silences_and_one_dtx_marker() {
+        let sizes: Vec<usize> = TAIL.iter().map(|b| b.len()).collect();
+        assert_eq!(sizes, vec![3, 3, 3, 3, 3, 1], "oxbotd echo.rs TAIL 과 같은 끝맺음 — Opus 무음 다섯 · DTX 표지(TOC 한 바이트) 하나");
+        assert!(TAIL[..5].iter().all(|b| *b == [0xF8, 0xFF, 0xFE]) && TAIL[5] == [0xF8]);
     }
 
     #[test]
