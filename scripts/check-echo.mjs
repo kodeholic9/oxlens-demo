@@ -14,7 +14,7 @@
 //   · 빠짐 — 되울림 안 seq 끊김 0 · RTP 시각 역행 · 제자리 0 · 빈 프레임(페이로드 0 바이트) 0
 //   · 쉼(DTX) — seq 는 이어지는데 RTP 시각만 > 40ms 뛴 곳은 쉼이다. 받은 쪽 쉼은 보낸 쪽 쉼과 하나씩 맞아야 한다(수 같음 · 쉼마다 차 ≤ 20ms · 봇 상한 1s)
 //   · 재료 — tone 은 보낸 쪽에 쉼이 없어야 한다(있으면 재료가 틀렸다)
-//   · 끝 무음 — 되울림 끝에 봇이 붙인 Opus 무음 프레임 다섯(듣는 쪽 끝 메움이 무음이 되게)이 다 왔을 것(길이 견줌에서는 뺀다)
+//   · 끝맺음 — 되울림 끝에 봇이 붙인 Opus 무음 프레임 다섯과 맨 끝 DTX 표지 하나(듣는 쪽 끝 메움이 무음 · 편안한 잡음이 되게)가 다 왔을 것(길이 견줌에서는 뺀다)
 //   · 손을 떼면 SDK 가 말끝(pttTailMs 300ms)을 보낸 뒤 놓으므로(SDK:RULE-FLR-TALK-TAIL) 보낸 쪽 창은 실제 놓은 때까지
 //   · 콘솔 오류 0
 import { execFileSync } from 'node:child_process'
@@ -28,8 +28,9 @@ const LOCAL = join(ROOT, '.local')
 const FRAME_MS = 20
 const TS_PER_MS = 48
 const GAP_MS = 40
-// 봇은 되울림 끝에 Opus 무음 프레임(0xF8 0xFF 0xFE · 3 바이트) 다섯 개를 붙인다(oxlens-sfu crates/oxbotd echo.rs TAIL_SILENCE_FRAMES) — 듣는 쪽 끝 메움이 무음이 되게
+// 봇은 되울림 끝에 Opus 무음 프레임(0xF8 0xFF 0xFE · 3 바이트) 다섯 개와 DTX 표지(TOC 한 바이트) 하나를 붙인다(oxlens-sfu crates/oxbotd echo.rs TAIL · 정:IMPL-OPS-BOT-UNIT 「에코 — 음성」 끝맺음)
 const TAIL_SILENCE = 5
+const TAIL_DTX = 1
 
 function arg(name, d) {
   const i = process.argv.indexOf(name)
@@ -144,6 +145,20 @@ function tapScript() {
 }
 
 /** RTP 프레임 묶음 → 수 · 길이 · 쉼(DTX) · 빠짐 */
+/** 받은 프레임을 seq 차례로 — 도착 차례로 놓고 seq 를 펼친 값(65535 → 0 을 넘으면 65536 을 더한다)으로 줄 세운다. 생값으로 줄 세우면 그 판에 seq 가 한 바퀴를 넘을 때 끝맺음이 맨 끝에 안 온다(실측 20261201 tone 8s — 받은 423 = 보낸 417 + 끝맺음 6 · 끝맺음 0+0) */
+function inSeqOrder(frames) {
+  const list = [...frames].sort((a, b) => a.at - b.at)
+  let base = 0
+  let prev = null
+  const seqs = list.map((f) => {
+    const v = f.seq ?? 0
+    if (prev !== null) { const d = v - prev; if (d < -32_768) base += 65_536; else if (d > 32_768) base -= 65_536 }
+    prev = v
+    return v + base
+  })
+  return seqs.map((q, i) => [q, i]).sort((a, b) => a[0] - b[0] || a[1] - b[1]).map(([, i]) => list[i])
+}
+
 function measure(frames, bySeq) {
   if (!frames.length) return { n: 0, ms: 0, pauses: [], back: 0, seqBreaks: 0, empty: 0 }
   const unwrap = (vals, mod) => {
@@ -252,9 +267,11 @@ for (const run of runs) {
       const frames = await page.evaluate(() => window.__frames.splice(0))
       // 보낸 쪽은 변환이 인코더 출력을 다 본다 — DTX 동안 인코더가 내는 0 바이트 프레임은 망에 나가지 않으므로 뺀다(실측: 3s 말에 30개 · 빼면 봇이 받은 수와 같다)
       const sent = measure(frames.filter((f) => f.dir === 'tx' && f.bytes > 0 && f.at >= pressAt && f.at <= releaseAt + 500), false)
-      // 받은 되울림 — seq 차례로 놓고 끝의 무음 프레임(3 바이트)을 떼어 센다
+      // 받은 되울림 — seq 차례로 놓고 끝맺음(맨 끝 DTX 표지 1 바이트 · 그 앞 무음 프레임 3 바이트 다섯)을 떼어 센다
       // 받는 창은 손을 뗀 때부터 — 봇은 내가 놓은 뒤에야 말하고 첫 프레임이 놓은 때를 읽기 전에 닿을 수 있다(실측 5ms)
-      const rx = frames.filter((f) => f.dir === 'rx' && f.at > liftAt && f.at <= idleAt + 1000).sort((a, b) => (a.seq ?? 0) - (b.seq ?? 0) || a.at - b.at)
+      const rx = inSeqOrder(frames.filter((f) => f.dir === 'rx' && f.at > liftAt && f.at <= idleAt + 1000))
+      let dtx = 0
+      if (rx.length && rx[rx.length - 1].bytes === 1) { rx.pop(); dtx++ }
       let silence = 0
       while (silence < TAIL_SILENCE && rx.length && rx[rx.length - 1].bytes === 3) { rx.pop(); silence++ }
       const got = measure(rx, true)
@@ -268,13 +285,13 @@ for (const run of runs) {
       if (got.seqBreaks) why.push(`seq 끊김 ${got.seqBreaks}`)
       if (got.back) why.push(`RTP 시각 역행 · 제자리 ${got.back}`)
       if (got.empty) why.push(`빈 프레임 ${got.empty}`)
-      if (echoed && silence !== TAIL_SILENCE) why.push(`끝 무음 ${silence}/${TAIL_SILENCE}`)
+      if (echoed && (silence !== TAIL_SILENCE || dtx !== TAIL_DTX)) why.push(`끝맺음 무음 ${silence}/${TAIL_SILENCE} · DTX 표지 ${dtx}/${TAIL_DTX}`)
       const pm = pausesMismatch(sent.pauses, got.pauses)
       if (pm) why.push(pm)
       if (why.length) failed = true
       rows.push({
         말: `${sec}s`, 이어보냄: `${Math.round(releaseAt - liftAt)}ms`, 보낸: `${sent.n} · ${sent.ms}ms`, 받은: `${got.n} · ${got.ms}ms`, 차: `${diff}ms`,
-        쉼: `${got.pauses.length}/${sent.pauses.length}`, 빠짐: got.seqBreaks + got.back + got.empty, 끝무음: silence,
+        쉼: `${got.pauses.length}/${sent.pauses.length}`, 빠짐: got.seqBreaks + got.back + got.empty, 끝맺음: `${silence}+${dtx}`,
         돌아오기: Number.isFinite(got.firstAt) ? `${Math.round(got.firstAt - releaseAt)}ms` : '—',
         판정: why.length ? `실패 — ${why.join(' · ')}` : '통과',
       })
