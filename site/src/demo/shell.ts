@@ -31,14 +31,10 @@ export interface Ticket {
   readonly base: string
   readonly roomId: string
   readonly code: string
-  /** 에코처럼 앱 서버가 봇을 붙인 방이면 그 봇의 user_id */
-  readonly bot?: string
   /** 앱 서버가 이 방의 채팅 공간(space_id = room_id)을 마련하고 나를 멤버로 넣었는가 */
   readonly chat?: boolean
   /** 로컬 판 실기 진단을 켰는가(앱 서버 OXLENS_DEMO_DIAG=1) — 켜면 오디오 계측을 POST /diag 로 보낸다 */
   readonly diag?: boolean
-  /** 영상 에코 — 같은 방에 드는 수신 전용 참가자(두 번째 클라이언트)의 신원 · 토큰 */
-  readonly peer?: { readonly userId: string; readonly token: string }
 }
 
 /** 들어간 방 위에 데모마다의 기능을 얹는 재료 — 돌려준 함수는 나갈 때 부른다 */
@@ -54,7 +50,7 @@ export interface Joined {
   readonly joinAt: number
   /** 진단 판에서 고른 마이크 처리(AEC · NS · AGC) — 마이크를 켤 때 이대로 넘긴다 · 진단 판이 아니면 없다(SDK 기본) */
   readonly capture?: { readonly echoCancellation: boolean; readonly noiseSuppression: boolean; readonly autoGainControl: boolean }
-  /** 같은 방 코드로 토큰을 다시 받는다(재발급) — 수신 전용 참가자처럼 이 틀 밖의 클라이언트가 tokenRequired 때 쓴다 */
+  /** 같은 방 코드로 토큰을 다시 받는다(재발급) — 이 틀 밖의 클라이언트가 tokenRequired 때 쓴다 */
   renew(): Promise<Ticket>
 }
 
@@ -64,13 +60,6 @@ export interface DemoHooks {
   dash: DashKind
   /** 에코처럼 보낸 · 돌아온 음성 프레임을 읽어야 하는 데모 — 진단 판이 아니어도 프레임 통과 변환을 건다(diag/probe.ts installTap) */
   frames?: boolean
-}
-
-/** 앱 서버가 알려 준 오류 코드 → 일반어 문구(그대로 보인다) */
-const TICKET_ERROR: Record<string, string> = {
-  bot_unreachable: "Couldn't start the echo bot. Please try again in a moment.",
-  bot_failed: "Couldn't start the echo bot. Please try again in a moment.",
-  bot_busy: 'Too many people are using the demo right now. Please try again in a moment.',
 }
 
 /** 화면에 그대로 보일 문구를 든 오류 */
@@ -114,17 +103,11 @@ async function ticket(demo: DemoId, userId: string, code: string | null, refresh
   const body: unknown = await r.json().catch(() => ({}))
   const b = (typeof body === 'object' && body !== null ? body : {}) as Record<string, unknown>
   if (!r.ok) {
-    const known = TICKET_ERROR[String(b['error'])]
-    if (known) throw new Notice(known)
     throw new Error(`Couldn't get an access token — ${String(b['error'] ?? r.status)}`)
   }
-  const bot = typeof b['bot'] === 'string' ? b['bot'] : undefined
-  const p = typeof b['peer'] === 'object' && b['peer'] !== null ? b['peer'] as Record<string, unknown> : null
-  const peer = p && typeof p['userId'] === 'string' && typeof p['token'] === 'string' ? { userId: p['userId'], token: p['token'] } : undefined
   return {
     token: String(b['token']), base: String(b['base']), roomId: String(b['roomId']), code: String(b['code']),
-    ...(bot ? { bot } : {}), ...(b['chat'] === true ? { chat: true } : {}), ...(b['diag'] === true ? { diag: true } : {}),
-    ...(peer ? { peer } : {}),
+    ...(b['chat'] === true ? { chat: true } : {}), ...(b['diag'] === true ? { diag: true } : {}),
   }
 }
 
@@ -243,8 +226,7 @@ export function mountDemo(id: DemoId, hooks: DemoHooks): void {
     const c = createClient({ base: t.base, token: t.token, statsIntervalMs: STATS_INTERVAL_MS, ...(ab ? { opusFmtpDefault: { usedtx: ab.dtx ? 1 : 0, useinbandfec: 1 } } : {}) })
     client = c
     const refresh = async (): Promise<void> => {
-      const n = await ticket(id, userId, t.code, demo.room === 'visitor')
-      t = { ...n, ...(t.bot ? { bot: t.bot } : {}) }
+      t = await ticket(id, userId, t.code, demo.room === 'visitor')
       c.setToken(t.token)
     }
     offs.push(dash.attach(c, STATS_INTERVAL_MS))

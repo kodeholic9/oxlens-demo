@@ -1,6 +1,7 @@
 // author: kodeholic (powered by Claude)
-//! 음성 에코 봇 — 데모 사이트 ③(context 202611/20261129a §5 ③).
-//! 한 프로세스가 여러 에코 방을 맡는다. 방마다 oxpeer `Client` 하나(user_id 도 방마다 따로)를 같은 tokio 런타임에 돌린다.
+//! 음성 에코 봇 — 데모 사이트 음성무전 방에 부르는 봇(앱 서버 `POST /bot` · context 202611/20261129a §5 ③).
+//! 에코 데모(방문자마다 방 하나)의 봇은 이것이 아니라 서버의 봇 유닛 oxbotd 다(봇 방 `bot:"echo"` · context 202612/20261201a).
+//! 한 프로세스가 여러 방을 맡는다. 방마다 oxpeer `Client` 하나(user_id 도 방마다 따로)를 같은 tokio 런타임에 돌린다.
 //!   ★방마다 Client 를 따로 두는 까닭 — 반이중 마이크는 사용자당 하나이고 발언 방을 따라 옮겨 다닌다(SDK 정의서 「송신 소유」 ·
 //!   연:RULE-FLR-PROC-PRESS 1). Client 하나로 여러 방에 들면 한 방에서 되돌려 주는 동안 다른 방은 기다려야 한다.
 //! 제어는 loopback HTTP — 앱 서버가 부른다. 토큰은 앱 서버가 발급해 넘기므로(participant_type 2) 이 봇은 API 비밀을 모른다.

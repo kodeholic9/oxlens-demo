@@ -2,8 +2,8 @@
 // 에코 품질 상시 확인 — 로컬 한 벌(npm run local · local:https)이 떠 있는 상태에서 돈다. 판정은 ★듣는 브라우저 끝에서 한다.
 //   npm run check:echo                       떠 있는 판의 주소(.local/log/app.out)로
 //   npm run check:echo -- --app <URL> [--material tone|speech|both] [--lengths 1,3,8] [--speech-lengths 3,8] [--headed]
-//   npm run check:echo -- --camera           카메라를 켠 판 — 「카메라 켜기」로 simulcast 영상 · 수신 전용 클라이언트(receiver-<코드>)를 붙인 채 같은 기준으로 잰다.
-//     그 클라이언트도 슬롯 오디오를 받으므로 프레임은 카메라를 켜기 전에 있던 연결의 것만 센다. 더해서 소리 내는 audio 요소가 하나뿐인지(수신 전용은 muted · volume 0) 본다
+//   npm run check:echo -- --camera           카메라를 켠 판 — 「카메라 켜기」로 simulcast 영상을 보내고 에코 봇이 되돌린 영상을 받는 채 같은 기준으로 잰다.
+//     더해서 소리 내는 audio 요소가 하나인지 · 돌아온 영상의 FPS 가 0 보다 큰지 본다
 // 방법: 크로뮴 가짜 마이크에 재료를 넣고 에코 방에서 N 초 누르고 말한 뒤 놓는다. 재료 둘(재료마다 브라우저를 따로 띄운다 — 가짜 마이크 파일은 띄울 때 정해진다):
 //   · tone   — 연속 음(440Hz). 쉼이 없어 DTX 를 타지 않는다 — 길이 · 끝 잘림을 가장 곧게 본다
 //   · speech — 쉼이 든 말소리(맥이면 say 로 지은 한국어 말 · 아니면 음절 꼴 음 묶음). 무전 프로필은 DTX(usedtx=1)라 쉼마다 RTP 시각이 뛴다 — 실제 말과 같은 길을 탄다
@@ -28,7 +28,7 @@ const LOCAL = join(ROOT, '.local')
 const FRAME_MS = 20
 const TS_PER_MS = 48
 const GAP_MS = 40
-// 봇은 되울림 끝에 Opus 무음 프레임(0xF8 0xFF 0xFE · 3 바이트) 다섯 개를 붙인다(bots/echo TAIL_SILENCE_FRAMES) — 듣는 쪽 끝 메움이 무음이 되게
+// 봇은 되울림 끝에 Opus 무음 프레임(0xF8 0xFF 0xFE · 3 바이트) 다섯 개를 붙인다(oxlens-sfu crates/oxbotd echo.rs TAIL_SILENCE_FRAMES) — 듣는 쪽 끝 메움이 무음이 되게
 const TAIL_SILENCE = 5
 
 function arg(name, d) {
@@ -184,7 +184,7 @@ function measure(frames, bySeq) {
   }
 }
 
-/** 쉼 맞대기 — 봇은 쉼을 1s 로 자른다(bots/echo MAX_GAP) */
+/** 쉼 맞대기 — 봇은 쉼을 1s 로 자른다(oxlens-sfu crates/oxbotd echo.rs MAX_GAP) */
 function pausesMismatch(sent, got) {
   const s = sent.map((x) => Math.min(x, 1000))
   if (s.length !== got.length) return `쉼 수 ${got.length}/${s.length}`
@@ -194,7 +194,6 @@ function pausesMismatch(sent, got) {
 
 const APP = appUrl()
 const MATERIAL = arg('--material', 'both')
-const botUrl = arg('--bot', 'http://127.0.0.1:5591')
 const CAMERA = process.argv.includes('--camera')
 const runs = []
 if (MATERIAL === 'tone' || MATERIAL === 'both') {
@@ -225,17 +224,13 @@ for (const run of runs) {
 
     await page.goto(`${APP}/demo/echo/`)
     await page.click('form.enter button[type=submit]')
+    // 「Listening」 = 마이크 준비 · 명단에 에코 봇이 섰다(그 전엔 「Waiting for the echo bot」)
     await state('Listening', 30_000)
-    const room = `echo-${(await page.textContent('.live .status')).match(/room ([a-z0-9-]+)/)?.[1]}`
-    // 카메라를 켠 판 — 그 앞에 있던 연결(틀의 클라이언트)의 프레임만 센다. 수신 전용 클라이언트도 같은 되울림을 받는다
-    let ownPcs = Infinity
     if (CAMERA) {
-      ownPcs = await page.evaluate(() => window.__pcs.length)
       await page.click('.echo-cam button')
       await page.waitForFunction(() => { const v = document.querySelector('.vecho-side.back video'); return !!v && v.videoWidth > 0 }, null, { timeout: 40_000, polling: 200 })
-      console.log(`  카메라 켬 — 돌아온 영상 ${await page.evaluate(() => { const v = document.querySelector('.vecho-side.back video'); return `${v.videoWidth}×${v.videoHeight}` })} · 앞 연결 ${ownPcs} · 지금 ${await page.evaluate(() => window.__pcs.length)}`)
+      console.log(`  카메라 켬 — 돌아온 영상 ${await page.evaluate(() => { const v = document.querySelector('.vecho-side.back video'); return `${v.videoWidth}×${v.videoHeight}` })}`)
     }
-    const own = (f) => (f.pc ?? 0) < ownPcs
 
     const rows = []
     for (const sec of run.lengths) {
@@ -256,14 +251,13 @@ for (const run of runs) {
       await page.waitForTimeout(1000)
       const frames = await page.evaluate(() => window.__frames.splice(0))
       // 보낸 쪽은 변환이 인코더 출력을 다 본다 — DTX 동안 인코더가 내는 0 바이트 프레임은 망에 나가지 않으므로 뺀다(실측: 3s 말에 30개 · 빼면 봇이 받은 수와 같다)
-      const sent = measure(frames.filter((f) => own(f) && f.dir === 'tx' && f.bytes > 0 && f.at >= pressAt && f.at <= releaseAt + 500), false)
+      const sent = measure(frames.filter((f) => f.dir === 'tx' && f.bytes > 0 && f.at >= pressAt && f.at <= releaseAt + 500), false)
       // 받은 되울림 — seq 차례로 놓고 끝의 무음 프레임(3 바이트)을 떼어 센다
       // 받는 창은 손을 뗀 때부터 — 봇은 내가 놓은 뒤에야 말하고 첫 프레임이 놓은 때를 읽기 전에 닿을 수 있다(실측 5ms)
-      const rx = frames.filter((f) => own(f) && f.dir === 'rx' && f.at > liftAt && f.at <= idleAt + 1000).sort((a, b) => (a.seq ?? 0) - (b.seq ?? 0) || a.at - b.at)
+      const rx = frames.filter((f) => f.dir === 'rx' && f.at > liftAt && f.at <= idleAt + 1000).sort((a, b) => (a.seq ?? 0) - (b.seq ?? 0) || a.at - b.at)
       let silence = 0
       while (silence < TAIL_SILENCE && rx.length && rx[rx.length - 1].bytes === 3) { rx.pop(); silence++ }
       const got = measure(rx, true)
-      const bot = await fetch(`${botUrl}/rooms`).then((r) => r.json()).then((b) => b.rooms.find((x) => x.room === room)?.last ?? null).catch(() => null)
       const diff = got.ms - sent.ms
       const why = []
       if (!sent.n) why.push('보낸 프레임 없음')
@@ -282,21 +276,19 @@ for (const run of runs) {
         말: `${sec}s`, 이어보냄: `${Math.round(releaseAt - liftAt)}ms`, 보낸: `${sent.n} · ${sent.ms}ms`, 받은: `${got.n} · ${got.ms}ms`, 차: `${diff}ms`,
         쉼: `${got.pauses.length}/${sent.pauses.length}`, 빠짐: got.seqBreaks + got.back + got.empty, 끝무음: silence,
         돌아오기: Number.isFinite(got.firstAt) ? `${Math.round(got.firstAt - releaseAt)}ms` : '—',
-        봇: bot ? `받 ${bot.heard} 늦 ${bot.late} 보 ${bot.sent} 막 ${bot.gated}` : '—',
         판정: why.length ? `실패 — ${why.join(' · ')}` : '통과',
       })
       await page.waitForTimeout(300)
     }
     console.table(rows)
     if (CAMERA) {
-      // 소리 내는 audio 요소 — 틀의 클라이언트 것 하나여야 한다(수신 전용 클라이언트의 것은 muted 또는 volume 0)
+      // 소리 내는 audio 요소 — 되울림(무전 슬롯) 하나여야 한다 · 돌아온 영상은 흐르고 있어야 한다
       const outs = await page.evaluate(() => [...document.querySelectorAll('audio')].map((a) => ({ muted: a.muted, volume: a.volume, live: !!a.srcObject?.getAudioTracks?.().some((t) => t.readyState === 'live') })))
       const audible = outs.filter((o) => o.live && !o.muted && o.volume > 0)
-      const silent = outs.filter((o) => o.live && (o.muted || o.volume === 0))
       const fps = Number(await page.evaluate(() => document.querySelector('.vecho-recv dd[data-k="FPS"]')?.textContent ?? '0'))
-      const ok = audible.length === 1 && silent.length >= 1 && fps > 0
+      const ok = audible.length === 1 && fps > 0
       if (!ok) failed = true
-      console.log(`  소리 내는 audio ${audible.length} · 소리 끈 audio ${silent.length}(수신 전용) · 돌아온 영상 FPS ${fps} — ${ok ? '통과' : '실패'}`, JSON.stringify(outs))
+      console.log(`  소리 내는 audio ${audible.length} · 돌아온 영상 FPS ${fps} — ${ok ? '통과' : '실패'}`, JSON.stringify(outs))
     }
     if (errors.length) { failed = true; console.log('콘솔 오류 —', errors) }
     await page.click('.live button:has-text("Leave")').catch(() => undefined)

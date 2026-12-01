@@ -8,8 +8,7 @@
 //   · 상태 띠 — 데모 칸 맨 위에 붙어 있는 한 줄(sticky). 그 데모의 핵심 판정 셋만. 흐름 안에 자리를 차지하므로 버튼 · 영상 · 입력칸을 덮지 않는다
 //   · 상세 — 띠를 누르면 펴진다. 좁은 화면은 페이지 아래로 흘러가는 절, 넓은 화면은 오른쪽 칸(덮지 않고 본문이 비켜선다)
 //   · 그래프 — 데모마다 뜻 있는 것만(에코 = 말할 때마다 한 줄 · 무전 = 누를 때마다 접근 시간 막대 · 회의 = 받는 해상도 · FPS 시간축)
-// 에코에서 카메라를 켜면(영상 갈래 · demo/vecho.ts) 클라이언트가 둘이다(보내는 쪽 = 틀의 client · 받는 쪽 = attachPeer). 영상 판정은 받는 쪽 끝에서 — 받는 쪽 inbound 와 보내는 쪽 remote-inbound 중 나쁜 쪽.
-//   받는 쪽 클라이언트도 방의 슬롯 오디오를 받지만(소리는 내지 않는다) 같은 되울림의 사본이라 음성 손실은 틀의 client 칸만 센다.
+// 에코에서 카메라를 켜면(영상 갈래 · demo/vecho.ts) 같은 client 가 내 카메라를 보내고 에코 봇이 되돌린 영상을 받는다. 영상 판정은 받는 쪽 끝에서 — 받는 inbound 와 보내는 쪽 remote-inbound 중 나쁜 쪽.
 //   띠는 핵심 셋 — 카메라가 꺼져 있으면 Access · Clipping · Loss, 켜면 Clipping · Voice loss · Video loss(Access · 받는 해상도 · 층은 상세에)
 // 연결 상태(./conn.ts) — 띠 맨 앞에 Signaling · Media 표지(● Connected · ◐ Reconnecting · ○ Disconnected), 상세에 상태 표와 연결 사건 시간줄(재접속 뒤 미디어가 다시 흐르는지까지). 표준 기준 없음.
 import type { OxLensClient, Ptt, PttState, Quality } from '@oxlens/sdk'
@@ -30,7 +29,6 @@ const BARS_SHOWN = 20
 const OPEN_KEY = 'oxlens-demo.dash.open'
 const WIDE = '(min-width: 960px)'
 /** 두 번째(받는 쪽) 클라이언트의 서버별 칸 이름 앞붙임 */
-const PEER = 'rx:'
 
 const QUALITY: Record<Quality, string> = { excellent: 'Excellent', good: 'Good', poor: 'Poor', lost: 'Lost' }
 
@@ -182,19 +180,10 @@ export class Dash {
     this.show(true)
     const offs = [
       this.conn.attach(client),
-      client.diagnostics.on('stats', (v) => { this.onStats(v, ''); void this.uplink() }),
+      client.diagnostics.on('stats', (v) => { this.onStats(v); void this.uplink() }),
       client.on('session', (s) => { this.quality = s.state === 'active' ? s.quality : null; this.render() }),
     ]
     return () => { offs.forEach((off) => off()); if (this.client === client) this.client = null }
-  }
-
-  /** 같은 페이지의 두 번째 클라이언트(에코 영상 갈래의 받는 쪽) — 받는 영상 지표만 더한다 · 품질 등급 · 보내는 쪽 손실 · 음성 손실은 틀의 client 것 */
-  attachPeer(client: OxLensClient): () => void {
-    const off = client.diagnostics.on('stats', (v) => this.onStats(v, PEER))
-    return () => {
-      off()
-      for (const k of [...this.views.keys()]) if (k.startsWith(PEER)) this.views.delete(k)
-    }
   }
 
   /** 받는 영상의 simulcast 층(rid) — 모르면 null */
@@ -282,12 +271,11 @@ export class Dash {
     if (open && reveal && !matchMedia(WIDE).matches) this.detail.scrollIntoView({ behavior: 'smooth', block: 'start' })
   }
 
-  private onStats(v: unknown, prefix: '' | typeof PEER): void {
+  private onStats(v: unknown): void {
     const now = Date.now()
     const raw = parseStats(v)
-    for (const k of [...this.views.keys()]) if (k.startsWith(PEER) === (prefix === PEER) && !raw.has(k.slice(prefix.length))) this.views.delete(k)
-    for (const [srv, cur] of raw) {
-      const server = prefix + srv
+    for (const k of [...this.views.keys()]) if (!raw.has(k)) this.views.delete(k)
+    for (const [server, cur] of raw) {
       const view = this.views.get(server) ?? { prev: null, prevT: null, samples: [] }
       view.samples.push(derive(now, cur, view.prev, view.prevT))
       while (view.samples.length && (view.samples[0]?.t ?? now) < now - KEEP_MS) view.samples.shift()
@@ -320,11 +308,6 @@ export class Dash {
     return [...this.views.values()].flatMap((v) => (v.samples.length ? [v.samples[v.samples.length - 1] as Sample] : []))
   }
 
-  /** 틀의 client 칸만(받는 쪽 클라이언트 칸 빼고) — 음성 손실은 여기서 센다 */
-  private latestOwn(): Sample[] {
-    return [...this.views.entries()].flatMap(([k, v]) => (!k.startsWith(PEER) && v.samples.length ? [v.samples[v.samples.length - 1] as Sample] : []))
-  }
-
   /** 받거나 보내는 영상이 있나 — 에코는 카메라를 켰을 때만 영상 칸을 더한다 */
   private hasVideo(): boolean {
     return this.latest().reduce((a, s) => a + s.videoRecv, 0) + this.up.videoSent > 0
@@ -336,10 +319,8 @@ export class Dash {
     const maxOf = (pick: (s: Sample) => number | null): number | null =>
       last.reduce<number | null>((m, s) => { const v = pick(s); return v === null ? m : Math.max(m ?? v, v) }, null)
     const access = (): Item => percentileItem(ACCESS, 'Access', this.grants.filter((g) => !g.queued).map((g) => g.ms), 'ms', 'Measured on every button press.')
-    const own = this.latestOwn()
-    const ownSum = (pick: (s: Sample) => number): number => own.reduce((a, s) => a + pick(s), 0)
     const voice = (): Item => lossItem(VOICE_LOSS, 'Loss', {
-      down: ownSum((s) => s.audioLost), downN: ownSum((s) => s.audioLost + s.audioRecv), up: this.up.audioLost, upN: this.up.audioSent,
+      down: sum((s) => s.audioLost), downN: sum((s) => s.audioLost + s.audioRecv), up: this.up.audioLost, upN: this.up.audioSent,
     })
     const video = (): Item => lossItem(VIDEO_LOSS, 'Video loss', {
       down: sum((s) => s.videoLost), downN: sum((s) => s.videoLost + s.videoRecv), up: this.up.videoLost, upN: this.up.videoSent,

@@ -1,5 +1,6 @@
 // author: kodeholic (powered by Claude)
-// ③ 음성 에코 — 누르고 말하고 놓으면, 앱 서버가 붙인 에코 봇(bots/echo)이 받아 둔 말을 발언권을 잡고 그대로 돌려준다.
+// ③ 음성 에코 — 누르고 말하고 놓으면, 에코 봇이 받아 둔 말을 발언권을 잡고 그대로 돌려준다. 방은 앱 서버가 봇 방(`bot:"echo"`)으로 짓고 봇은 hub 의 봇 유닛이 스스로 들인다(연:RULE-ROOM-BOT-ROOM).
+// 봇이 들기 전의 말은 되돌아오지 않는다 — 명단에 봇(participantType 'bot')이 보이면 말하기를 켠다.
 // 「카메라 켜기」를 누르면 영상 갈래(./vecho.ts)가 붙는다 — 내 카메라 · SFU 를 거쳐 돌아온 영상을 좌우로, 층 상태 표 · 층 고르기를 PTT 아래로. 처음은 카메라 권한을 묻지 않는다.
 // 화면: PTT 버튼(누르는 동안 말하기) · 지금 상태(듣는 중 · 말하는 중 · 되돌려 주는 중) · 지연 둘(context 202611/20261129a §5 ③ E-a):
 //   · 말하기 허가까지 = 계기판의 PTT grant latency 와 같은 값(Dash.onGrant)
@@ -34,26 +35,26 @@ interface PendingTurn {
   readonly expire: ReturnType<typeof setTimeout>
 }
 
-type View = 'preparing' | 'idle' | 'requesting' | 'talking' | 'echoing' | 'blocked' | 'ended'
+type View = 'preparing' | 'waiting' | 'idle' | 'requesting' | 'talking' | 'echoing' | 'blocked'
 
 const LABEL: Record<View, string> = {
   preparing: 'Preparing microphone',
+  waiting: 'Waiting for the echo bot',
   idle: 'Listening',
   requesting: 'Requesting floor',
   talking: 'Talking',
   echoing: 'Playing back',
   blocked: 'Microphone unavailable',
-  ended: 'Echo ended',
 }
 
 const BUTTON: Record<View, string> = {
   preparing: 'Preparing',
+  waiting: 'Please wait',
   idle: 'Hold to talk',
   requesting: 'Hold to talk',
   talking: 'Talking',
   echoing: 'Listening',
   blocked: 'Mic off',
-  ended: 'Ended',
 }
 
 interface Inbound {
@@ -78,7 +79,7 @@ function slotAudio(j: Joined): RemoteTrack | undefined {
 }
 
 function echo(j: Joined): () => void {
-  const { client, room, userId, slot, dash, ticket } = j
+  const { client, room, userId, slot, dash } = j
   const ptt = room.ptt
   ptt.input = 'hold'
 
@@ -141,14 +142,14 @@ function echo(j: Joined): () => void {
     }, SETTLE_MS)
     timers.add(h)
   }
-  let botHere = ticket.bot === undefined || room.participants.some((p) => p.userId === ticket.bot)
-  let ended = false
+  const botIn = (list: readonly { participantType: string }[]): boolean => list.some((p) => p.participantType === 'bot')
+  let botHere = botIn(room.participants)
   const offs: (() => void)[] = []
 
   const draw = (): void => {
     const s = ptt.state
-    if (ended) view = 'ended'
-    else if (!ready) view = view === 'blocked' ? 'blocked' : 'preparing'
+    if (!ready) view = view === 'blocked' ? 'blocked' : 'preparing'
+    else if (!botHere) view = 'waiting'
     else if (speaker && speaker !== userId) view = 'echoing'
     else if (s.phase === 'has_permission') view = 'talking'
     else if (s.arming || s.phase === 'pending_request' || s.phase === 'queued') view = 'requesting'
@@ -157,7 +158,7 @@ function echo(j: Joined): () => void {
     state.dataset['view'] = view
     btn.dataset['view'] = view
     btn.textContent = BUTTON[view]
-    btn.disabled = !ready || view === 'echoing' || view === 'ended'
+    btn.disabled = !ready || view === 'echoing' || view === 'waiting'
     btn.setAttribute('aria-pressed', String(view === 'talking'))
   }
   const fail = (text: string | null): void => { err.hidden = text === null; err.textContent = text ?? '' }
@@ -186,7 +187,7 @@ function echo(j: Joined): () => void {
 
   const down = (): void => {
     void client.media.startAudio().catch(() => undefined)
-    if (!ready || view === 'echoing' || holding) return
+    if (!ready || !botHere || view === 'echoing' || holding) return
     // 말끝을 보내는 동안(손을 뗐는데 아직 has_permission) 다시 눌렀다 — SDK 가 말끝을 거두고 말을 잇는다(SDK:RULE-FLR-TALK-TAIL) · 같은 판이다
     if (ptt.state.phase === 'has_permission') {
       holding = true
@@ -252,15 +253,10 @@ function echo(j: Joined): () => void {
     draw()
   }))
   offs.push(ptt.on('denied', () => fail("You can't talk right now. Press again in a moment.")))
-  // 봇은 머묾 상한(bots/echo `--max-stay`)이 차면 먼저 나간다 — 혼자 남은 것을 알린다
+  // 봇이 명단에 서면 말하기를 켠다 · 봇이 빠지면(봇 유닛이 다시 붙는 사이) 다시 기다린다 — 누르던 중이면 놓는다
   offs.push(room.on('participants', (list) => {
-    if (ticket.bot === undefined) return
-    const here = list.some((p) => p.userId === ticket.bot)
-    if (botHere && !here) {
-      ended = true
-      if (holding) { holding = false; void ptt.release().catch(() => undefined) }
-      fail('Echo session ended. Leave and join again to try once more.')
-    }
+    const here = botIn(list)
+    if (botHere && !here && holding) { holding = false; void ptt.release().catch(() => undefined) }
     botHere = here
     draw()
   }))

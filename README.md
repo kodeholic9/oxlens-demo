@@ -7,8 +7,8 @@ OxLENS 홈페이지 겸 데모 사이트. 홈 · 데모(에코(음성 · 영상)
 | 폴더 | 내용 |
 |---|---|
 | `site/` | 정적 페이지(TypeScript · 프레임워크 없음). `index.html` 홈 · `demo/` 데모 목록과 데모마다 한 페이지 · `play/` 게임 카드 목록. `src/catalog.ts` 가 데모 · 게임 목록의 단일 출처, `src/dash/` 가 모든 데모 공통의 성능 계기판(상태 띠 · 상세 · 공식 기준 판정) |
-| `server/` | 앱 서버 `server.mjs`(Node 18 이상 · 의존성 없음). 정적 파일 · `POST /token`(토큰 발급 · 방 만들기 · 에코 봇 붙이기 · 에코 영상 받는 쪽 토큰 · 채팅 공간 마련) · `POST /bot`(음성무전 방에 에코 봇 부르기) · `--https`(폰용 · hub 접속점 중계). API 비밀은 여기에만 둔다 |
-| `bots/echo/` | 음성 에코 봇(Rust · oxpeer). 한 프로세스가 여러 에코 방을 맡고 앱 서버가 loopback 제어 HTTP 로 부른다. oxpeer 가 AGPL-3.0-only 라 이 봇도 같다 |
+| `server/` | 앱 서버 `server.mjs`(Node 18 이상 · 의존성 없음). 정적 파일 · `POST /token`(토큰 발급 · 방 만들기 — 에코는 봇 방 `bot:"echo"` · 채팅 공간 마련) · `POST /bot`(음성무전 방에 에코 봇 부르기) · `--https`(폰용 · hub 접속점 중계). API 비밀은 여기에만 둔다 |
+| `bots/echo/` | 음성무전 방에 부르는 에코 봇(Rust · oxpeer). 한 프로세스가 여러 방을 맡고 앱 서버가 loopback 제어 HTTP 로 부른다(`POST /bot`). 에코 데모의 봇은 이것이 아니라 서버의 봇 유닛 `oxbotd`(`oxlens-sfu/crates/oxbotd`)다. oxpeer 가 AGPL-3.0-only 라 이 봇도 같다 |
 
 ## SDK 들여오기
 
@@ -24,7 +24,7 @@ OxLENS 홈페이지 겸 데모 사이트. 홈 · 데모(에코(음성 · 영상)
 
 ## 로컬에서 한 벌 띄우기(PC · 폰 확인용)
 
-hub(+ sfud) · 에코 봇 · 앱 서버를 명령 하나로 띄우고 내린다(`scripts/local.mjs` · 의존성 없음). 설정 · 로그는 `.local/`(git 밖)에 둔다.
+hub(+ sfud · 봇 유닛 oxbotd) · 음성무전 에코 봇 · 앱 서버를 명령 하나로 띄우고 내린다(`scripts/local.mjs` · 의존성 없음). 설정 · 로그는 `.local/`(git 밖)에 둔다.
 
 **처음 한 번 — 짓기**(형제 저장소 셋이 `~/repository/oxlens/` 아래 나란히 있다고 본다)
 
@@ -48,7 +48,7 @@ npm install
 brew install mkcert && mkcert -install
 ```
 
-**띄우기** — 띄운 창에 붙어 있다. 사이트(`vite build`)와 에코 봇(`cargo build --release`)은 매번 짓는다(빠름 · 건너뛰려면 `node scripts/local.mjs up --no-build`). hub · sfud 는 짓지 않고 `../oxlens-sfu/target/debug/` 의 것을 쓴다.
+**띄우기** — 띄운 창에 붙어 있다. 사이트(`vite build`)와 음성무전 에코 봇(`cargo build --release`)은 매번 짓는다(빠름 · 건너뛰려면 `node scripts/local.mjs up --no-build`). hub · sfud · oxbotd 는 짓지 않고 `../oxlens-sfu/target/debug/` 의 것을 쓴다(`cargo build -p oxhubd -p oxsfud -p oxbotd`).
 
 PC 만:
 
@@ -74,7 +74,8 @@ npm run local:down
 | hub | `127.0.0.1:1984` · 접속점 `/media` — 2층 시험(oxe2epy · 1974~1976)과 겹치지 않게 | `LOCAL_HUB_PORT` |
 | sfud | 제어 `127.0.0.1:50091` · 미디어 UDP `20031`(LAN IP 로 연다) | `LOCAL_SFU_GRPC_PORT` · `LOCAL_SFU_MEDIA_PORT` |
 | hub 내부 버스 | `127.0.0.1:7491` | `LOCAL_BUS_PORT` |
-| 에코 봇 제어 | `127.0.0.1:5591` | `LOCAL_BOT_PORT` |
+| 봇 유닛(oxbotd · 에코 데모) | 제어 `127.0.0.1:50291` | `LOCAL_BOT_GRPC_PORT` |
+| 음성무전 에코 봇 제어 | `127.0.0.1:5591` | `LOCAL_BOT_PORT` |
 | 채팅 저장소 | `.local/data/chat.db`(sqlite) — hub `[chat] db` 와 앱 서버 `chat_seed` 가 같은 파일을 쓴다 | — |
 | 로그 | `.local/log/hub.out` · `echo-bot.out` · `app.out`(띄울 때마다 새로 · 직전 실행은 `*.prev.out`) | — |
 
@@ -150,7 +151,7 @@ npm run check:echo
 |---|---|---|
 | `device` | 입장 | UA · 입출력 장치 이름 · AudioContext 표본율 · 출력 지연 |
 | `tx` | 내가 말한 한 번(허가 ~ 놓기) | 보낸 프레임 수 · 길이 · 간격 분포 · 마이크 설정 |
-| `rx-talk` | 남(에코 봇 포함)이 말한 한 번(무전 슬롯) | 받은 프레임 수 · 길이 · 도착 간격(p50 · p95 · max · >40 · >100ms) · RTP 시각 빈틈 · seq 끊김 · 빈 프레임 · `body`(말하는 동안 inbound-rtp 차분 — 메움 · 조용한 메움 · 감속 · 가속 % · jitter buffer · 목표 · 손실 · 지터) · `tail`(마지막 프레임 500ms 앞 ~ 1000ms 뒤 — 발화 끝 메움) · 직전 내 발언 · 에코면 봇 `last` |
+| `rx-talk` | 남(에코 봇 포함)이 말한 한 번(무전 슬롯) | 받은 프레임 수 · 길이 · 도착 간격(p50 · p95 · max · >40 · >100ms) · RTP 시각 빈틈 · seq 끊김 · 빈 프레임 · `body`(말하는 동안 inbound-rtp 차분 — 메움 · 조용한 메움 · 감속 · 가속 % · jitter buffer · 목표 · 손실 · 지터) · `tail`(마지막 프레임 500ms 앞 ~ 1000ms 뒤 — 발화 끝 메움) · 직전 내 발언 · 음성무전에 부른 에코 봇(`bots/echo`)이면 봇 `last` |
 | `rx-window` | 개인 오디오(전이중 · 회의) 10초마다 | 같은 수치 |
 
 - 프레임은 `RTCRtpScriptTransform` 통과 변환으로 읽는다(그대로 넘긴다). 송신 변환은 트랜시버가 생길 때 걸어야 해서 SDK 가 연결하기 전에 `RTCPeerConnection` 을 감싼다(`site/src/diag/probe.ts`).
@@ -165,14 +166,14 @@ tail -f .local/log/diag.jsonl
 
 ## 띄우기(따로따로)
 
-준비: Node 20.19 이상(Vite 8) · 형제 저장소 `oxlens-sdk-web` 을 짓고 · hub · sfud 가 떠 있을 것(맥은 `oxlens-sfu` 에서 `./target/debug/oxhubd --system system.toml --policy policy.toml`) · 에코를 쓰려면 에코 봇도.
+준비: Node 20.19 이상(Vite 8) · 형제 저장소 `oxlens-sdk-web` 을 짓고 · hub · sfud 가 떠 있을 것(맥은 `oxlens-sfu` 에서 `./target/debug/oxhubd --system system.toml --policy policy.toml`) · 에코를 쓰려면 그 hub 시스템 파일에 봇 유닛(`role = "bot"` · oxbotd)과 봇 계정 · 음성무전에 봇을 부르려면 에코 봇(`bots/echo`)도.
 
 ```bash
 npm install
 npm start
 ```
 
-에코 봇(형제 저장소 `oxlens-sfu` 의 `crates/oxpeer` 를 경로 의존으로 쓴다):
+음성무전 에코 봇(형제 저장소 `oxlens-sfu` 의 `crates/oxpeer` 를 경로 의존으로 쓴다):
 
 ```bash
 cd bots/echo && cargo run --release
@@ -185,24 +186,24 @@ cd bots/echo && cargo run --release
 | `OXLENS_BASE` | `http://127.0.0.1:1974/media` | hub 접속점 |
 | `OXLENS_API_KEY` · `OXLENS_API_SECRET` | `ox_k_demo` · `ox_s_demo` | 토큰 발급 계정(hub `system.toml` 의 시연 계정) |
 | `PORT` | `5590` | 앱 서버 포트 |
-| `OXLENS_ECHO_BOT` | `http://127.0.0.1:5591` | 에코 봇 제어 주소(loopback) |
+| `OXLENS_ECHO_BOT` | `http://127.0.0.1:5591` | 음성무전 에코 봇 제어 주소(loopback) |
 | `OXLENS_CHAT_SEED` · `OXLENS_CHAT_DB` | 없음 | 채팅 — 둘 다 있으면 화상회의 방의 채팅 공간을 `chat_seed` 로 만든다(아래 「채팅」). `OXLENS_CHAT_DB` 는 hub 시스템 파일 `[chat] db` 와 같은 `sqlite:<경로>` |
 | `OXLENS_DEMO_STATIC` | `build/` | 내보낼 정적 파일 폴더 |
 | `OXLENS_TLS_CERT` · `OXLENS_TLS_KEY` | 없음(mkcert 로 만든다) | `--https` 인증서 |
 
-- 폰에서: `npm run build && npm run serve:https` — LAN IP 인증서로 https 를 열고 hub 접속점 중 SDK 가 부르는 경로만 중계한다(WS `/media/ws` 업그레이드 · `GET /media/rooms` · `GET /media/rooms/<방>`). 나머지와 `admin` 이 든 경로는 404 — hub 는 loopback 요청을 인증 없이 통과시키므로 접두 밑을 통째 넘기면 운영 API 가 망에 열린다.
+- 폰에서: `npm run build && npm run serve:https` — LAN IP 인증서로 https 를 열고 hub 접속점 중 SDK 가 부르는 경로만 중계한다(WS `/media/ws` 업그레이드 · `GET /media/rooms` · `GET /media/rooms/<방>` · `POST /media/rooms/<방>/bot` 봇 명령). 나머지와 `admin` 이 든 경로는 404 — hub 는 loopback 요청을 인증 없이 통과시키므로 접두 밑을 통째 넘기면 운영 API 가 망에 열린다.
 - 페이지만 고칠 때: 앱 서버를 띄워 둔 채 `npm run dev`(Vite 개발 서버 · `/token` 은 `OXLENS_DEMO_APP`(기본 `http://127.0.0.1:5590`)으로 넘긴다).
 - 타입 검사: `npm run typecheck`.
 
 ## 방과 토큰
 
-`POST /token { demo, userId, code? }` → `{ token, base, roomId, code, bot?, peer?, chat? }`. 방 id 는 앱 서버가 `<데모>-<코드>` 로 짓는다. 에코는 방문자마다 방 하나라 코드를 늘 앱 서버가 무작위로 짓고(받은 코드는 쓰지 않는다), 나머지 데모는 방 코드를 받는다. 데모 이름 · 이름 · 코드 글자는 앱 서버가 거른다. 방문자 이름(user-id)은 영문 대문자 + 숫자 3자(`[A-Z0-9]{3}`) — 이름 칸에 직접 고쳐 넣을 수 있다(소문자는 대문자로). 기본값은 이 탭에서 쓰던 값(`sessionStorage` — 탭마다 따로 · 같은 탭에서 데모를 옮겨 다녀도 그대로) → 마지막으로 입장에 쓴 값(`localStorage` `oxlens-demo.userId`) → 무작위 차례. 들어갈 때 쓴 값을 둘 다에 적는다 — 그래서 한 브라우저 탭 여럿으로 시험할 때 탭마다 다른 이름을 쓸 수 있다(저장소를 못 쓰면 그 페이지 동안만). 같은 이름으로 다른 탭 · 기기에서 들어오면 서버가 앞 연결을 내보내고(`DUPLICATE_SESSION`) 앞 화면은 일반어로 알린 뒤 입장 화면으로 돌아간다. 토큰 재발급은 `{ demo, userId, code, refresh: true }` — 에코 방 · 봇은 그대로 두고 토큰만 낸다. 에코에서 「카메라 켜기」를 누르면 같은 페이지의 두 번째 클라이언트(수신 전용)가 SFU 에서 내 영상을 받는다 — 자기 트랙은 구독할 수 없어서 앱 서버가 `peer: { userId: receiver-<코드>, token }` 을 같이 낸다(재발급 때도). 그 클라이언트는 방 소리를 끄고 받는 오디오 volume 0 이다(내 PTT 소리가 다시 나오는 하울링 고리를 끊는다). `receiver-` 로 시작하는 이름은 방문자가 못 쓴다. 옛 주소 `/demo/video-echo/` 는 `/demo/echo/` 로 보낸다(앱 서버 301 · 정적 페이지는 meta refresh).
+`POST /token { demo, userId, code? }` → `{ token, base, roomId, code, chat? }`. 나눠 드는 방의 id 는 앱 서버가 `<데모>-<코드>` 로 짓고 방 코드를 받는다. 에코는 방문자마다 봇 방 하나라 방 id 를 hub 가 짓고(받은 코드는 쓰지 않는다) 그 id 가 곧 `code` 다. 데모 이름 · 이름 · 코드 글자는 앱 서버가 거른다. 방문자 이름(user-id)은 영문 대문자 + 숫자 3자(`[A-Z0-9]{3}`) — 이름 칸에 직접 고쳐 넣을 수 있다(소문자는 대문자로). 기본값은 이 탭에서 쓰던 값(`sessionStorage` — 탭마다 따로 · 같은 탭에서 데모를 옮겨 다녀도 그대로) → 마지막으로 입장에 쓴 값(`localStorage` `oxlens-demo.userId`) → 무작위 차례. 들어갈 때 쓴 값을 둘 다에 적는다 — 그래서 한 브라우저 탭 여럿으로 시험할 때 탭마다 다른 이름을 쓸 수 있다(저장소를 못 쓰면 그 페이지 동안만). 같은 이름으로 다른 탭 · 기기에서 들어오면 서버가 앞 연결을 내보내고(`DUPLICATE_SESSION`) 앞 화면은 일반어로 알린 뒤 입장 화면으로 돌아간다. 토큰 재발급은 `{ demo, userId, code, refresh: true }` — 에코 방 · 봇은 그대로 두고 토큰만 낸다. 에코에서 「카메라 켜기」를 누르면 에코 봇이 내 카메라 영상을 받아 제 트랙으로 되돌리고 같은 연결이 그것을 받는다(한 사람 = 연결 하나). 받는 층을 고르면 페이지가 SDK 봇 명령 `room.botCommand('set_layer', { spatial })` 으로 봇이 받는 층의 상한을 건다. 옛 주소 `/demo/video-echo/` 는 `/demo/echo/` 로 보낸다(앱 서버 301 · 정적 페이지는 meta refresh).
 
-에코 입장 차례: 방 만들기(수명 `unused_ttl_secs` 30 · `departure_ttl_secs` 5 — 안 주면 서버 정책값이고 상용 기본은 영구다) → 봇 토큰 발급(`echo-bot-<코드>` · participant_type 2) → 봇에 `POST /rooms` → 봇이 들어가 반이중 오디오를 발행한 뒤 방문자 토큰을 낸다. 봇을 못 붙이면 `503 { error: bot_unreachable | bot_failed | bot_busy }` 이고 페이지가 일반어로 알린다. `echo-bot-` 으로 시작하는 이름은 방문자가 쓰지 못한다.
+에코 입장 차례: 방문자 토큰으로 hub `POST /rooms { name: "echo", bot: "echo" }`(room_id · 정원 · 수명을 싣지 않는다 — 실으면 `1002` · 정원 사람 하나 · 사람이 나가면 닫힘 · 아무도 안 오면 60초는 hub 가 정한다) → 응답의 `room_id` 와 방문자 토큰을 낸다. 봇은 hub 의 봇 유닛이 스스로 들인다 — 페이지는 명단에 봇(`participantType: 'bot'`)이 보이면 말하기를 켠다(그 전엔 「Waiting for the echo bot」). `echo-bot-` 으로 시작하는 이름은 방문자가 쓰지 못한다.
 
 나눠 드는 방(음성무전 · 화상회의)은 수명 `unused_ttl_secs` 120 · `departure_ttl_secs` 30 으로 만든다 — 초대받은 사람이 들어올 틈을 두고, 다 나가면 30초 뒤 거둔다. 페이지는 들어간 뒤 주소창에 `?code=<방 코드>` 를 실어 그 주소가 곧 초대 링크가 되고, 그 링크로 오면 방 코드 칸이 채워져 있다.
 
-`POST /bot { demo: 'ptt', code }` — 음성무전 방에 에코 봇을 들인다(`echo-bot-p-<코드>` · 에코 방의 봇 이름 `echo-bot-<코드>` 와 안 겹친다). 이미 있으면 200 · 봇을 못 붙이면 `503 { error }`(에코와 같은 코드). 봇은 방에 다른 사람이 없어진 뒤 5초에 스스로 나간다.
+`POST /bot { demo: 'ptt', code }` — 음성무전 방에 에코 봇(`bots/echo`)을 들인다(`echo-bot-p-<코드>`). 이미 있으면 200 · 봇을 못 붙이면 `503 { error: bot_unreachable | bot_failed | bot_busy }`. 봇은 방에 다른 사람이 없어진 뒤 5초에 스스로 나간다.
 
 ## 음성무전 · 화상회의
 

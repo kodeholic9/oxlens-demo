@@ -1,17 +1,17 @@
 // author: kodeholic (powered by Claude)
 // 데모 사이트 앱 서버 — 정적 파일(build/) · 토큰 발급 · 방 만들기. Node 18 이상, 의존성 없음.
 // ★API 비밀은 이 서버에만 둔다(연:RULE-TRN-HTTP-AUTH-TWO) — 페이지는 POST /token 만 부르고 hub 의 /auth/token 을 직접 부르지 않는다.
-// ★방 id 는 이 서버가 짓는다 — `<데모>-<코드>`. 데모 이름과 코드 글자를 여기서 거르므로 페이지가 임의의 방에 토큰을 받아 가지 못한다.
-// ★에코(방문자마다 방 하나)는 입장 때 방 + 에코 봇 하나를 붙인다 — 방을 만들고(수명 TTL 을 준다) · 봇 토큰(participant_type 2)을 발급해
-//   봇 프로세스(bots/echo · loopback 제어 HTTP)에 「이 방에 들어가라」를 부르고 · 봇이 들어간 뒤에 방문자 토큰을 낸다. 봇은 방문자가 나가면 스스로 나간다.
-// ★영상 에코(방문자마다 방 하나)는 봇 없이 같은 페이지가 두 번째 클라이언트(수신 전용 · `receiver-<코드>`)로 내 영상을 받는다 — 토큰을 둘 낸다.
-// ★음성무전 방에는 방 안의 누구든 에코 봇을 부를 수 있다(POST /bot) — 같은 봇 프로세스가 `echo-bot-p-<코드>` 신원으로 그 방에 든다(에코 방 봇 `echo-bot-<코드>` 와 안 겹치게).
+// ★나눠 드는 방(음성무전 · 화상회의 · 쿵쿵따)의 id 는 이 서버가 짓는다 — `<데모>-<코드>`. 데모 이름과 코드 글자를 여기서 거르므로 페이지가 임의의 방에 토큰을 받아 가지 못한다.
+// ★에코(방문자마다 방 하나)는 봇 방이다(연:RULE-ROOM-BOT-ROOM) — 방문자 토큰으로 `POST /rooms {name, bot:"echo"}` 를 부르면 hub 가 방 id 를 짓고(요청에 room_id 를 싣지 않는다) ·
+//   그 node 의 봇 유닛이 에코 봇(participant_type 2)으로 스스로 든다. 정원(사람 하나) · 수명(사람이 나가면 닫힘)도 hub 가 정한다. 페이지는 명단에 봇이 보이면 말하기를 켠다.
+//   영상 에코도 그 봇이 되돌린다 — 한 사람 = user_id 하나다. 받는 층 고르기는 페이지가 SDK 봇 명령(room.botCommand · set_layer)으로 부른다.
+// ★음성무전 방에는 방 안의 누구든 에코 봇을 부를 수 있다(POST /bot) — 이 저장소의 봇 프로세스(bots/echo)가 `echo-bot-p-<코드>` 신원으로 그 방에 든다.
 // ★채팅(화상회의) — 채팅 공간을 만드는 관리 입구가 서버에 아직 없다(연:CAND-CHAT-SPACE-ADMIN). 그래서 서버의 개발 · 시험 도구 chat_seed 로
 //   방 id 의 공간(space_id = room_id)을 만들고 들어오는 사람을 멤버로 넣는다(sdk-web examples/web/server.mjs 와 같은 길). OXLENS_CHAT_SEED ·
 //   OXLENS_CHAT_DB 둘 다 있을 때만 하고(hub 시스템 파일 [chat] db 가 같은 sqlite: 파일이어야 한다 · memory: 는 도구가 못 닿는다), 없으면 채팅 없이 연다.
 // --https: 다른 기기(폰)에서 붙는 판 — 브라우저는 https 에서만 마이크 · 카메라를 연다. LAN IP 인증서(mkcert)로 https 를 열고
 //          hub 접속점을 같은 주소 아래로 중계한다. 미디어(RTP)는 sfud 로 곧장 간다.
-//          ★중계는 SDK 가 부르는 경로만 넘긴다 — WS `/ws` 업그레이드 · `GET /rooms` · `GET /rooms/<방>`(재동기). 나머지는 404.
+//          ★중계는 SDK 가 부르는 경로만 넘긴다 — WS `/ws` 업그레이드 · `GET /rooms` · `GET /rooms/<방>`(재동기) · `POST /rooms/<방>/bot`(봇 명령). 나머지는 404.
 //          hub 는 loopback 요청을 인증 없이 통과시키고 중계된 요청은 전부 loopback 에서 가므로, 접두 밑을 통째 넘기면 운영 API(`/admin`)가 망에 열린다.
 import { execFile, execFileSync } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
@@ -47,20 +47,19 @@ const HUB_PATH = HUB.pathname.replace(/\/+$/, '')
 const CERTS = join(HERE, '.certs')
 
 const DEMOS = new Set(['echo', 'meet', 'ptt', 'kkt'])
-const PER_VISITOR = new Set(['echo'])
-// 방문자 id — 영문 대문자 + 숫자 3자(페이지가 정해 브라우저에 저장 · site/src/demo/shell.ts). 봇(echo-bot-*) · 에코 영상 수신(receiver-*) id 는 여기서 짓고 이 검사를 거치지 않는다
+// 봇 방 데모 → 봇 종류(연:RULE-ROOM-BOT-METHODS) — 방문자마다 방 하나 · 방 id 는 hub 가 짓는다
+const BOT_ROOM = { echo: 'echo' }
+// 방문자 id — 영문 대문자 + 숫자 3자(페이지가 정해 브라우저에 저장 · site/src/demo/shell.ts). 음성무전에 부르는 봇(echo-bot-*) id 는 여기서 짓고 이 검사를 거치지 않는다
 const USER_ID = /^[A-Z0-9]{3}$/
 const CODE = /^[a-z0-9-]{1,32}$/
+// hub 가 지은 봇 방 id(uuid) — 토큰 재발급 때 페이지가 돌려준다
+const BOT_ROOM_ID = /^[0-9a-f-]{8,64}$/
 const BOT_PREFIX = 'echo-bot-'
 const BOT_DEMOS = new Set(['ptt'])
-// 에코의 수신 전용 참가자 — 카메라를 켜면 같은 페이지가 두 번째 클라이언트로 든다(자기 트랙은 구독할 수 없다 · 연:TRK.C.any.mine_other). 방문자가 이 이름을 못 쓰게 막는다
-const RECEIVER_PREFIX = 'receiver-'
-// 방 수명(연:ROOM.op.ROOM_CREATE `unused_ttl_secs` · `departure_ttl_secs`) — 안 주면 서버 정책값(상용 기본 = 영구)이다.
-// 에코 방은 방문자 하나 + 봇 하나라 다 나가면 바로 거둔다. 봇이 먼저 들어가므로 unused 는 봇이 못 들어간 때의 몫이다.
-// 나눠 드는 방(음성무전 · 화상회의)은 초대받은 사람이 들어올 틈을 둔다 — 아무도 안 오면 120s, 다 나가면 30s 뒤 거둔다.
+// 방 수명(연:ROOM.http.CREATE_ROOM `unused_ttl_secs` · `departure_ttl_secs`) — 안 주면 서버 정책값(상용 기본 = 영구)이다.
+// 나눠 드는 방(음성무전 · 화상회의)은 초대받은 사람이 들어올 틈을 둔다 — 아무도 안 오면 120s, 다 나가면 30s 뒤 거둔다. 봇 방은 수명을 싣지 않는다(hub 가 정한다)
 const SHARED_TTL = { unused_ttl_secs: 120, departure_ttl_secs: 30 }
-const VISITOR_TTL = { unused_ttl_secs: 30, departure_ttl_secs: 5 }
-const ROOM_TTL = { echo: VISITOR_TTL, ptt: SHARED_TTL, meet: SHARED_TTL, kkt: SHARED_TTL }
+const ROOM_TTL = { ptt: SHARED_TTL, meet: SHARED_TTL, kkt: SHARED_TTL }
 // 옛 주소 — 영상 에코는 에코(음성 · 영상)로 합쳤다(20261129)
 const MOVED = { '/demo/video-echo': '/demo/echo/', '/demo/video-echo/': '/demo/echo/', '/demo/video-echo/index.html': '/demo/echo/' }
 
@@ -96,11 +95,22 @@ async function createRoom(roomId, token, ttl, mediaCodecs = null) {
   if (!r.ok && r.status !== 409) throw new Error(`rooms ${r.status}`)
 }
 
+// 봇 방을 짓는다 — room_id · 정원 · 수명을 싣지 않는다(실으면 1002 · 연:RULE-ROOM-BOT-ROOM). 응답의 room_id 가 그 방이다
+async function createBotRoom(kind, token) {
+  const r = await fetch(`${BASE}/rooms`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+    body: JSON.stringify({ name: kind, bot: kind }),
+  })
+  const b = await r.json().catch(() => ({}))
+  if (!r.ok || typeof b.room_id !== 'string') throw new Error(`rooms ${r.status} ${b.name ?? ''}`.trim())
+  return b.room_id
+}
+
 class BotError extends Error {
   constructor(code, detail) { super(`${code}${detail ? ` · ${detail}` : ''}`); this.code = code }
 }
 
-// 에코 봇을 방에 들인다 — 봇이 들어가 발행까지 끝내야 돌아온다(그 뒤에 방문자가 들어간다)
+// 음성무전 방에 에코 봇을 들인다 — 봇이 들어가 발행까지 끝내야 돌아온다
 async function summonEchoBot(roomId, user) {
   const token = await tokenFor(user, 2)
   let r
@@ -181,35 +191,29 @@ async function issue(req, res) {
   let { code } = body
   if (typeof demo !== 'string' || !DEMOS.has(demo)) return json(res, 400, { error: 'demo' })
   if (typeof userId !== 'string' || !USER_ID.test(userId)) return json(res, 400, { error: 'userId' })
-  if (userId.startsWith(BOT_PREFIX) || userId.startsWith(RECEIVER_PREFIX)) return json(res, 400, { error: 'userId' })
-  const perVisitor = PER_VISITOR.has(demo)
-  // 방문자마다 방 하나인 데모는 코드를 늘 여기서 짓는다 — 남의 에코 방 코드로 토큰을 받아 가지 못하게
-  if (perVisitor) code = randomBytes(4).toString('hex')
-  else if (typeof code !== 'string' || !CODE.test(code)) return json(res, 400, { error: 'code' })
-  const roomId = `${demo}-${code}`
-  // 토큰 재발급(tokenRequired)은 같은 방 코드로 다시 부른다 — 방 · 봇은 그대로 두고 토큰만 낸다
-  const refresh = perVisitor && typeof body.code === 'string' && CODE.test(body.code) && body.refresh === true
+  if (userId.startsWith(BOT_PREFIX)) return json(res, 400, { error: 'userId' })
+  const botKind = BOT_ROOM[demo]
+  // 봇 방의 토큰 재발급(tokenRequired)은 hub 가 지은 방 id 를 코드로 돌려받는다 — 방은 그대로 두고 토큰만 낸다(토큰은 방에 매이지 않는다)
+  if (botKind && body.refresh === true) {
+    if (typeof code !== 'string' || !BOT_ROOM_ID.test(code)) return json(res, 400, { error: 'code' })
+    try {
+      return json(res, 200, { token: await tokenFor(userId), base: baseFor(req), roomId: code, code, ...(DIAG_FILE ? { diag: true } : {}) })
+    } catch (e) {
+      return json(res, 502, { error: String(e instanceof Error ? e.message : e) })
+    }
+  }
+  if (!botKind && (typeof code !== 'string' || !CODE.test(code))) return json(res, 400, { error: 'code' })
   try {
-    // 에코는 같은 방에 수신 전용 참가자 토큰을 하나 더 낸다(카메라를 켜면 쓴다 · 재발급 때도 둘 다)
-    const peerFor = async (c) => {
-      if (demo !== 'echo') return {}
-      const peerId = `${RECEIVER_PREFIX}${c}`
-      return { peer: { userId: peerId, token: await tokenFor(peerId) } }
-    }
-    if (refresh) {
-      const token = await tokenFor(userId)
-      return json(res, 200, { token, base: baseFor(req), roomId: `${demo}-${body.code}`, code: body.code, ...(await peerFor(body.code)), ...(DIAG_FILE ? { diag: true } : {}) })
-    }
     const token = await tokenFor(userId)
-    await createRoom(roomId, token, ROOM_TTL[demo], mediaCodecsFor(demo, code))
-    const bot = demo === 'echo' ? await summonEchoBot(roomId, `${BOT_PREFIX}${code}`) : undefined
-    const chat = CHAT && CHAT_DEMOS.has(demo) ? await seedChat(roomId, userId) : false
-    return json(res, 200, { token, base: baseFor(req), roomId, code, ...(bot ? { bot } : {}), ...(await peerFor(code)), ...(chat ? { chat } : {}), ...(DIAG_FILE ? { diag: true } : {}) })
-  } catch (e) {
-    if (e instanceof BotError) {
-      console.warn(`[echo] ${roomId} 봇을 붙이지 못함 — ${e.message}`)
-      return json(res, 503, { error: e.code })
+    if (botKind) {
+      const roomId = await createBotRoom(botKind, token)
+      return json(res, 200, { token, base: baseFor(req), roomId, code: roomId, ...(DIAG_FILE ? { diag: true } : {}) })
     }
+    const roomId = `${demo}-${code}`
+    await createRoom(roomId, token, ROOM_TTL[demo], mediaCodecsFor(demo, code))
+    const chat = CHAT && CHAT_DEMOS.has(demo) ? await seedChat(roomId, userId) : false
+    return json(res, 200, { token, base: baseFor(req), roomId, code, ...(chat ? { chat } : {}), ...(DIAG_FILE ? { diag: true } : {}) })
+  } catch (e) {
     return json(res, 502, { error: String(e instanceof Error ? e.message : e) })
   }
 }
@@ -328,8 +332,15 @@ function mentionsAdmin(pathname) {
 
 function relayTarget(req, upgrade) {
   const u = new URL(req.url ?? '/', 'http://localhost')
-  if (mentionsAdmin(u.pathname) || !underHub(u.pathname) || req.method !== 'GET') return null
+  if (mentionsAdmin(u.pathname) || !underHub(u.pathname)) return null
   const rest = u.pathname.slice(HUB_PATH.length)
+  if (req.method === 'POST') {
+    const m = /^\/rooms\/([A-Za-z0-9._~%-]+)\/bot$/.exec(rest)
+    if (upgrade || !m) return null
+    const room = decodeURIComponent(m[1])
+    return room.includes('/') || room.includes('\\') ? null : u.pathname
+  }
+  if (req.method !== 'GET') return null
   if (upgrade) return rest === '/ws' ? u.pathname : null
   if (rest === '/rooms' || /^\/rooms\/[A-Za-z0-9._~%-]+$/.test(rest)) {
     const room = decodeURIComponent(rest.slice('/rooms/'.length))
@@ -342,7 +353,7 @@ function relayTarget(req, upgrade) {
 function proxyHttp(req, res) {
   const path = relayTarget(req, false)
   if (!path) return notFound(res)
-  const up = request({ host: HUB.hostname, port: Number(HUB.port || 80), method: 'GET', path, headers: req.headers }, (r) => {
+  const up = request({ host: HUB.hostname, port: Number(HUB.port || 80), method: req.method, path, headers: req.headers }, (r) => {
     res.writeHead(r.statusCode ?? 502, r.headers)
     r.pipe(res)
   })

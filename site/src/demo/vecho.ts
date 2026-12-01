@@ -1,29 +1,25 @@
 // author: kodeholic (powered by Claude)
 // 에코 페이지의 영상 갈래 — 「카메라 켜기」를 누르면 그때 붙는다(../demo/echo.ts). 처음 화면은 음성 에코 그대로다(부장님 20261129 「영상 에코랑 음성에코를 합칠까? 봇만 들이면 되자나」 → 「그렇게 합쳐」).
-// · 내 카메라를 simulcast 전이중으로 발행하고(음성은 PTT 반이중 그대로 — 음성무전 데모와 같은 짝), 같은 페이지의 두 번째 클라이언트(수신 전용)가 SFU 에서 그 영상을 받아 바로 옆에 보인다.
-//   자기 트랙은 구독할 수 없으므로(연:TRK.C.any.mine_other) 앱 서버가 같은 방에 `receiver-<코드>` 토큰을 하나 더 낸다. 봇은 영상을 다루지 않는다(bots/echo 는 오디오만 본다).
-// · ★수신 전용 클라이언트는 소리를 내지 않는다 — 방의 슬롯 오디오를 받으면 내 PTT 소리가 실시간으로 다시 나와 하울링 고리가 생긴다. 방 소리(room.audio)를 끄고 받는 오디오 트랙 volume 0.
-//   그 클라이언트가 받는 슬롯 오디오는 되울림의 사본이라 계기판의 말 앞뒤 손실 잼에서도 뺀다(../diag/probe.ts foreignClient).
+// · 내 카메라를 simulcast 전이중으로 발행하고(음성은 PTT 반이중 그대로 — 음성무전 데모와 같은 짝), 에코 봇이 그 영상을 받아 제 카메라 트랙으로 곧바로 다시 발행한다
+//   (연:RULE-ROOM-BOT-ROOM 종류 `echo`). 같은 방의 봇 트랙을 남의 트랙처럼 받아 바로 옆에 보인다 — 한 사람 = 연결 하나(자기 트랙은 받지 않는다 · 연:TRK.C.any.mine_other).
 // · 화면 폭과 상관없이(폰 포함) 두 영상을 좌우로 같은 크기 · 같은 비율로 둔다 — 눈으로 지연 · 화질을 견주게(부장님 20261129 「좌/우로 보이게 해야 모바일에서는 비교가 가능」).
 //   칸 비율은 내 카메라 원본 비율을 따른다(세로로 든 폰이면 세로 칸 둘). 두 영상은 PTT 버튼 위(top), 층 상태 표 · 층 고르기는 아래(below).
-// · 받을 층은 받는 쪽이 RemoteTrack.setLayer 로 고른다 — 값은 상한이고 실제 층은 SFU 가 고른다(연:RULE-SUB-LAYER-PROC).
-//   받는 쪽 클라이언트는 adaptiveStream 을 끈다: 켜 두면 SDK 가 보기의 가시성 · 크기로 setLayer 를 대신 내서 손으로 고른 층을 덮는다(SDK 정의서 §10 attach).
-//   Auto = 상한 없음(가장 높은 층까지 · SFU 가 대역을 보고 고른다) · h / m / l = 그 층을 상한으로.
+// · 봇이 되돌리는 영상은 층 하나다 — 봇이 받는 층이 곧 내가 돌려받는 화질이다. 층을 고르면 봇 명령 set_layer{spatial} 로 봇이 받는 층의 상한을 건다
+//   (room.botCommand · 연:RULE-ROOM-BOT-METHODS — 값은 상한이고 실제 층은 SFU 가 고른다 · 층은 키프레임에서 바뀐다).
+//   Auto = 가장 높은 층(h)까지 · h / m / l = 그 층을 상한으로.
 // · 보내는 쪽 rid 별 상태는 LocalTrack.getStats() 의 outbound-rtp(active · 해상도 · FPS · qualityLimitationReason), 받는 쪽은 RemoteTrack.getStats() 의 inbound-rtp.
 //   받는 영상이 어느 rid 인지는 받는 해상도를 보내는 rid 해상도와 맞대어 정한다(서버가 rid 를 알려 주지 않는다).
 // · 카메라는 페이지 동안 발행 하나(EchoCamera) — 끄기 · 켜기는 setMuted(SDK 가 연 카메라는 음소거 = 캡처 정지 · 불 꺼짐, 풀면 같은 장치로 다시 잡는다 — SDK:RULE-SRC-CAMERA-MUTE) ·
-//   전환은 SDK switchDevice(./camswitch.ts). 끄면 이 갈래(수신 클라이언트 · 칸)는 걷고 발행은 muted 로 남는다.
+//   전환은 SDK switchDevice(./camswitch.ts). 끄면 이 갈래(칸)는 걷고 발행은 muted 로 남는다(봇도 제 트랙에 음소거를 옮긴다).
 // · 약한 폰 부담 — 진단 판이면 카메라를 켠 동안 영상 진단(../diag/video.ts: 보내는 층마다 1초 fps · qualityLimitationReason)을 남긴다.
 // 값은 SDK 공개 표면만 쓴다.
-import { createClient, OxLensError, type LocalTrack, type OxLensClient, type RemoteTrack, type Room } from '@oxlens/sdk'
+import { OxLensError, type LocalTrack, type OxLensClient, type RemoteTrack } from '@oxlens/sdk'
 import { el } from '../chrome'
 import { CameraSwitch } from './camswitch'
-import { foreignClient } from '../diag/probe'
 import { startVideoDiag } from '../diag/video'
 import type { Joined } from './shell'
 
 const POLL_MS = 1000
-const STATS_INTERVAL_MS = 1000
 /** 층 바꿈이 해상도로 드러나기를 기다리는 시한 — 넘으면 「바뀌지 않음」 */
 const SWITCH_WAIT_MS = 5000
 const CAPS = ['auto', 'h', 'm', 'l'] as const
@@ -106,9 +102,10 @@ export class EchoCamera {
   }
 }
 
-/** 영상 갈래를 붙인다 — top 에 두 영상, below 에 층 표 · 층 고르기. 돌려준 함수가 카메라 · 수신 클라이언트를 다 정리한다 */
+/** 영상 갈래를 붙인다 — top 에 두 영상, below 에 층 표 · 층 고르기. 돌려준 함수가 칸을 걷고 카메라를 끈다 */
 export function videoEcho(j: Joined, place: { readonly top: HTMLElement; readonly below: HTMLElement }, camera: EchoCamera): () => Promise<void> {
   const { client, ticket, userId, room, dash } = j
+  const isBot = (id: string | undefined): boolean => id !== undefined && room.participants.some((p) => p.userId === id && p.participantType === 'bot')
   const offs: (() => void)[] = []
   const err = el('p', 'error')
   err.setAttribute('role', 'alert')
@@ -121,7 +118,7 @@ export function videoEcho(j: Joined, place: { readonly top: HTMLElement; readonl
   mineView.wait.textContent = 'Turning on camera…'
   mine.append(el('h2', '', 'My camera'), mineView.box)
   const back = el('section', 'vecho-side back')
-  const backView = videoFrame('Video returned through the SFU')
+  const backView = videoFrame('Video returned by the echo bot')
   backView.wait.textContent = 'Waiting for the returned video…'
   back.append(el('h2', '', 'Returned video'), backView.box)
   // 카메라 전환(폰 전면 ↔ 후면) — 미리보기 위. 영상 에코는 두 영상을 그대로 견주므로 전면이어도 반전하지 않는다
@@ -149,13 +146,13 @@ export function videoEcho(j: Joined, place: { readonly top: HTMLElement; readonl
     capBtns.set(c, b)
     seg.append(b)
   }
-  const help = el('p', 'muted vecho-help', 'Pick h, m or l to cap the layer you receive. Auto lets the SFU choose from the available bandwidth.')
+  const help = el('p', 'muted vecho-help', 'The echo bot sends back the layer it receives. Pick h, m or l to cap that layer. Auto goes up to the highest layer.')
   const got = el('section', 'vecho-panel received')
   got.append(el('h3', 'vecho-sub', 'Receive layer'), seg, help, el('h3', 'vecho-sub', 'Received'), recv)
 
   const grid = el('div', 'vecho')
   grid.append(mine, back)
-  const note = el('p', 'muted vecho-note', 'Left: your camera. Right: the same video after a round trip through the SFU. Both are shown unmirrored, in the original aspect ratio.')
+  const note = el('p', 'muted vecho-note', 'Left: your camera. Right: the same video sent back by the echo bot through the SFU. Both are shown unmirrored, in the original aspect ratio.')
   const detail = el('div', 'vecho-detail')
   detail.append(got, sent)
   const topHost = el('div', 'vecho-host')
@@ -180,8 +177,6 @@ export function videoEcho(j: Joined, place: { readonly top: HTMLElement; readonl
   }
 
   let cam: LocalTrack | null = null
-  let rx: OxLensClient | null = null
-  let rxRoom: Room | null = null
   let back1: RemoteTrack | null = null
   let cap: Cap = 'auto'
   let outRows: OutRow[] = []
@@ -231,11 +226,9 @@ export function videoEcho(j: Joined, place: { readonly top: HTMLElement; readonl
 
   const draw = (): void => { drawCaps(); drawOut(); drawRecv() }
 
-  /** 받을 층 상한을 낸다 — Auto 는 가장 높은 층까지 */
+  /** 봇이 받는 층의 상한을 건다(봇 명령 set_layer — 다시 불러도 덮는다) — Auto 는 가장 높은 층까지 */
   const applyCap = async (c: Cap): Promise<void> => {
-    const t = back1
-    if (!t) return
-    await t.setLayer({ spatial: c === 'auto' ? 2 : SPATIAL[c], temporal: 2, paused: false })
+    await room.botCommand('set_layer', { spatial: c === 'auto' ? 2 : SPATIAL[c] })
   }
 
   const choose = (c: Cap): void => {
@@ -250,7 +243,9 @@ export function videoEcho(j: Joined, place: { readonly top: HTMLElement; readonl
       cap = before
       switching = null
       switchText = '—'
-      fail(`Couldn't switch layer — ${e instanceof OxLensError ? e.name : String(e)}`)
+      fail(e instanceof OxLensError && e.code === 3020
+        ? "The echo bot hasn't joined yet. Try again in a moment."
+        : `Couldn't switch layer — ${e instanceof OxLensError ? e.name : String(e)}`)
       draw()
     })
   }
@@ -283,10 +278,9 @@ export function videoEcho(j: Joined, place: { readonly top: HTMLElement; readonl
     backView.wait.hidden = true
   }
 
+  /** 봇이 되돌린 카메라 영상만 받는다(같은 방의 다른 트랙 — 무전 슬롯 오디오 등은 음성 에코의 몫) */
   const takeTrack = (t: RemoteTrack): void => {
-    // 받는 오디오(방 슬롯)는 소리를 내지 않는다 — 내 말이 실시간으로 다시 나오는 하울링 고리를 끊는다
-    if (t.kind === 'audio') { t.volume = 0; return }
-    if (t.userId !== userId || back1 === t) return
+    if (t.kind !== 'video' || t.userId === userId || !isBot(t.userId) || back1 === t) return
     back1?.detach(backView.video)
     back1 = t
     offs.push(t.on('active', () => attachBack(t)), t.on('ended', () => {
@@ -298,7 +292,6 @@ export function videoEcho(j: Joined, place: { readonly top: HTMLElement; readonl
       draw()
     }))
     attachBack(t)
-    applyCap(cap).catch(() => undefined)
     draw()
   }
 
@@ -344,9 +337,6 @@ export function videoEcho(j: Joined, place: { readonly top: HTMLElement; readonl
     ? "Can't use the camera. Allow camera access for this site in your browser, then join again."
     : `Couldn't turn on the camera — ${e instanceof OxLensError ? e.name : String(e)}`)
 
-  // 이 클라이언트의 연결 · 받는 트랙은 계기판 말 앞뒤 손실 잼에서 뺀다(같은 되울림의 사본)
-  const foreignTap = foreignClient(() => rxRoom ? rxRoom.tracks.map((t) => t.mediaStreamTrack) : [])
-  offs.push(() => foreignTap.release())
   if (ticket.diag) { try { offs.push(startVideoDiag({ client, room, userId, demo: 'echo' })) } catch (e) { console.warn('[diag] 영상 진단을 시작하지 못함', e) } }
 
   const started = (async () => {
@@ -363,37 +353,10 @@ export function videoEcho(j: Joined, place: { readonly top: HTMLElement; readonl
       fail(deviceText(e))
       return
     }
-    // 받는 쪽 — 같은 방에 두 번째 참가자로 든다(듣기 · 발행 없음)
-    const peer = ticket.peer
-    if (!peer) { fail("Couldn't set up the returned video — the app server sent no receiver token"); return }
-    try {
-      const c = createClient({ base: ticket.base, token: peer.token, statsIntervalMs: STATS_INTERVAL_MS, adaptiveStream: false })
-      rx = c
-      offs.push(dash.attachPeer(c))
-      offs.push(c.on('tokenRequired', () => { void j.renew().then((n) => { if (n.peer) c.setToken(n.peer.token) }).catch(() => undefined) }))
-      offs.push(c.on('closed', (e) => { if (!e.retryable) fail(`Returned video disconnected — ${e.code} ${e.name}`) }))
-      const r = await foreignTap.claim((async () => {
-        try {
-          await c.connect()
-        } catch (e) {
-          if (!(e instanceof OxLensError && e.code === 2003)) throw e
-          const n = await j.renew()
-          if (n.peer) c.setToken(n.peer.token)
-          await c.connect()
-        }
-        if (closed) return null
-        const joined = await c.join(ticket.roomId, { mode: 'listen' })
-        joined.audio.setMuted(true)
-        return joined
-      })())
-      if (!r) return
-      rxRoom = r
-      if (closed) return
-      r.tracks.forEach(takeTrack)
-      offs.push(r.on('track', takeTrack))
-    } catch (e) {
-      fail(`Couldn't receive the returned video — ${e instanceof OxLensError ? `${e.code} ${e.name}` : String(e)}`)
-    }
+    // 돌아오는 쪽 — 봇이 내 카메라를 받아 다시 발행한 트랙(명단에 봇이 서고 트랙 목록에 봇 카메라가 오면)
+    room.tracks.forEach(takeTrack)
+    offs.push(room.on('track', takeTrack))
+    offs.push(room.on('participants', () => room.tracks.forEach(takeTrack)))
   })()
 
   return async () => {
@@ -403,13 +366,8 @@ export function videoEcho(j: Joined, place: { readonly top: HTMLElement; readonl
     dash.noteLayer(null)
     back1?.detach(backView.video)
     mineView.video.srcObject = null
-    const c = rx
-    const r = rxRoom
-    rx = null; rxRoom = null; back1 = null; cam = null
-    // 카메라는 발행을 둔 채 끄고(muted — SDK 가 캡처를 멈춘다) 받는 쪽은 방을 나가 닫는다 — 음성 에코는 그대로 이어진다
-    await Promise.all([
-      camera.off().catch(() => undefined),
-      (r ? r.leave().catch(() => undefined) : Promise.resolve()).finally(() => c?.close().catch(() => undefined)),
-    ])
+    back1 = null; cam = null
+    // 카메라는 발행을 둔 채 끈다(muted — SDK 가 캡처를 멈춘다) — 음성 에코는 그대로 이어진다
+    await camera.off().catch(() => undefined)
   }
 }

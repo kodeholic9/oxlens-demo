@@ -1,8 +1,9 @@
 // author: kodeholic (powered by Claude)
-// 맥에서 데모 한 벌을 한 번에 띄우고 내린다 — hub(+ sfud) · 에코 봇 · 앱 서버. 의존성 없음.
+// 맥에서 데모 한 벌을 한 번에 띄우고 내린다 — hub(+ sfud · 봇 유닛 oxbotd) · 음성무전용 에코 봇(bots/echo) · 앱 서버. 의존성 없음.
+// 에코 데모의 봇은 hub 감독자가 띄우는 봇 유닛 oxbotd 다(봇 방 `bot:"echo"` — 연:RULE-ROOM-BOT-ROOM). bots/echo 는 음성무전 방에 부르는 봇(앱 서버 POST /bot)만 맡는다.
 //   node scripts/local.mjs up [--https] [--no-build]   띄운다(앞에 붙어 있다 · Ctrl+C 로 모두 내린다)
 //   node scripts/local.mjs down                         다른 창에서 띄운 것까지 내린다(.local/pids.json)
-// hub · sfud 는 형제 저장소 oxlens-sfu 의 바이너리를 쓴다(짓지 않는다 — 그 target 은 다른 작업과 같이 쓴다).
+// hub · sfud · oxbotd 는 형제 저장소 oxlens-sfu 의 바이너리를 쓴다(짓지 않는다 — 그 target 은 다른 작업과 같이 쓴다).
 // 포트는 2층 시험(oxe2epy · hub 1974~1976)과 겹치지 않게 1984 판을 기본으로 둔다. 설정 파일 · 로그는 .local/ 에 둔다(git 밖) · 직전 실행 로그는 *.prev.out.
 // 채팅(화상회의): hub 의 채팅 저장소를 .local/data/chat.db(sqlite)로 켜고, 공간은 앱 서버가 서버의 개발 · 시험 도구 chat_seed 로 만든다
 // (공간 관리 입구가 아직 없다 — server/server.mjs 머리). chat_seed 가 없으면 채팅 없이 띄운다.
@@ -27,6 +28,7 @@ const PORT = {
   hub: env('LOCAL_HUB_PORT', 1984),
   sfuGrpc: env('LOCAL_SFU_GRPC_PORT', 50091),
   sfuMedia: env('LOCAL_SFU_MEDIA_PORT', 20031),
+  botGrpc: env('LOCAL_BOT_GRPC_PORT', 50291),
   bus: env('LOCAL_BUS_PORT', 7491),
   bot: env('LOCAL_BOT_PORT', 5591),
   app: env('PORT', 5590),
@@ -101,6 +103,15 @@ hidden_allowed = false
 ops_allowed = false
 hook_allowed = false
 
+[[hub.auth.api_keys]]
+key = "ox_k_bot"
+secret = "ox_s_bot"
+name = "bot"
+participant_types = [2]
+hidden_allowed = false
+ops_allowed = false
+hook_allowed = false
+
 [[unit]]
 id = "demo-local"
 kind = "process"
@@ -108,6 +119,15 @@ order = 1
 role = "sfu"
 addr = "127.0.0.1:${PORT.sfuGrpc}"
 cmd = ["${sfud}", "--grpc-listen", "127.0.0.1:${PORT.sfuGrpc}", "--udp-port", "${PORT.sfuMedia}", "--policy", "${policy}", "--public-ip", "auto"]
+
+[[unit]]
+id = "bot-demo-local"
+kind = "process"
+order = 3
+role = "bot"
+addr = "127.0.0.1:${PORT.botGrpc}"
+cmd = ["${join(SFU, 'target', 'debug', 'oxbotd')}", "--grpc-listen", "127.0.0.1:${PORT.botGrpc}"]
+api_key = "ox_k_bot"
 
 [data]
 root = "${join(LOCAL, 'data')}"
@@ -129,13 +149,13 @@ async function up() {
     if (name === 'sfuMedia') continue
     if (await portBusy(port)) throw new Error(`포트 ${port}(${name}) 를 이미 누가 쓴다 — LOCAL_*_PORT · PORT 로 바꾼다`)
   }
-  for (const b of ['oxhubd', 'oxsfud']) {
-    if (!existsSync(join(SFU, 'target', 'debug', b))) throw new Error(`${SFU}/target/debug/${b} 가 없다 — oxlens-sfu 에서 cargo build -p oxhubd -p oxsfud`)
+  for (const b of ['oxhubd', 'oxsfud', 'oxbotd']) {
+    if (!existsSync(join(SFU, 'target', 'debug', b))) throw new Error(`${SFU}/target/debug/${b} 가 없다 — oxlens-sfu 에서 cargo build -p oxhubd -p oxsfud -p oxbotd`)
   }
   if (!existsSync(join(ROOT, 'node_modules', '@oxlens', 'sdk', 'dist', 'index.js'))) throw new Error('웹 SDK 배포본이 없다 — npm install 뒤 ../oxlens-sdk-web 에서 npm run build')
   if (BUILD) {
     run('사이트 짓기(vite build)', 'npm', ['run', 'build', '--silent'], ROOT)
-    run('에코 봇 짓기(cargo build --release)', 'cargo', ['build', '--release', '-j', '4'], BOT_DIR)
+    run('음성무전 에코 봇 짓기(cargo build --release)', 'cargo', ['build', '--release', '-j', '4'], BOT_DIR)
   } else if (!existsSync(BOT_BIN) || !existsSync(join(ROOT, 'build', 'index.html'))) {
     throw new Error('--no-build 인데 산출물이 없다 — 한 번은 짓기를 거친다')
   }
@@ -190,8 +210,8 @@ async function up() {
 
   const appLine = readFileSync(join(LOCAL, 'log', 'app.out'), 'utf8').trim().split('\n').filter((l) => l.startsWith('oxlens demo') || l.includes('폰'))
   console.log('\n떴다 —')
-  console.log(`  hub      ${base}  (sfud 미디어 UDP ${PORT.sfuMedia} · 제어 ${PORT.sfuGrpc})`)
-  console.log(`  에코 봇  http://127.0.0.1:${PORT.bot}/rooms`)
+  console.log(`  hub      ${base}  (sfud 미디어 UDP ${PORT.sfuMedia} · 제어 ${PORT.sfuGrpc} · 봇 유닛 ${PORT.botGrpc})`)
+  console.log(`  음성무전 에코 봇  http://127.0.0.1:${PORT.bot}/rooms`)
   console.log(`  채팅     ${CHAT ? CHAT_DB : `없음 — ${CHAT_SEED} 가 없다(oxlens-sfu 에서 cargo build -p oxhubd --bin chat_seed)`}`)
   for (const l of appLine) console.log(`  ${l.trim()}`)
   console.log(`  로그     ${join(LOCAL, 'log')}/`)

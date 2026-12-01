@@ -84,33 +84,7 @@ function tap(x: RTCRtpSender | RTCRtpReceiver, dir: 'tx' | 'rx', pc: RTCPeerConn
   taps.push({ id: taps.length, dir, x, frames: [], pc, framed })
 }
 
-/**
- * 이 페이지의 다른 클라이언트(에코의 수신 전용 참가자)가 만든 연결 — 그 연결이 받는 슬롯 오디오는 같은 되울림의 사본이라 잴 때 뺀다.
- * 가르는 법 둘: 그 클라이언트가 연결을 맺는 동안 생긴 PeerConnection(claim) · 그 클라이언트의 받는 트랙을 든 수신기가 있는 연결(tracks)
- */
-const foreignPcs = new Set<RTCPeerConnection>()
-const foreignTracks = new Set<() => readonly (MediaStreamTrack | null)[]>()
-let claiming = 0
-const foreign = (pc: RTCPeerConnection | null): boolean => {
-  if (!pc) return false
-  if (foreignPcs.has(pc)) return true
-  for (const get of foreignTracks) {
-    const mine = get()
-    if (mine.length && pc.getReceivers().some((r) => mine.includes(r.track))) { foreignPcs.add(pc); return true }
-  }
-  return false
-}
-
-/** 다른 클라이언트를 잼에서 뺀다 — claim(p) 동안 생긴 연결 · tracks() 의 트랙을 받는 연결. 돌려준 함수로 푼다 */
-export function foreignClient(tracks: () => readonly (MediaStreamTrack | null)[]): { claim<T>(p: Promise<T>): Promise<T>; release(): void } {
-  foreignTracks.add(tracks)
-  return {
-    async claim<T>(p: Promise<T>): Promise<T> { claiming++; try { return await p } finally { claiming-- } },
-    release() { foreignTracks.delete(tracks) },
-  }
-}
-
-const open = (t: Tap): boolean => t.pc?.connectionState !== 'closed' && t.pc?.signalingState !== 'closed' && !foreign(t.pc)
+const open = (t: Tap): boolean => t.pc?.connectionState !== 'closed' && t.pc?.signalingState !== 'closed'
 
 /** 프레임을 읽고 있는가 — 이 방향에 통과 변환이 걸린 줄이 하나라도 있나(없으면 기기 미지원이거나 다른 계측이 먼저 걸었다) */
 export function framing(dir: 'tx' | 'rx'): boolean {
@@ -151,7 +125,6 @@ export function installTap(): void {
   const Wrapped = function (this: unknown, ...a: ConstructorParameters<typeof RTCPeerConnection>): RTCPeerConnection {
     const pc = new Orig(...a)
     pcs.push(pc)
-    if (claiming > 0) foreignPcs.add(pc)
     const addTransceiver = pc.addTransceiver.bind(pc)
     pc.addTransceiver = ((...x: Parameters<RTCPeerConnection['addTransceiver']>) => {
       const tr = addTransceiver(...x)
@@ -175,7 +148,7 @@ function audioReceivers(): Tap[] {
     for (const r of pc.getReceivers()) tap(r, 'rx', pc)
   }
   // ★닫힌 연결(나갔다 다시 들어온 앞 판)의 줄은 빼고 고른다 — 20261129 부장님 판 둘째 · 넷째 입장의 rx 가 비었던 까닭
-  return taps.filter((t) => t.dir === 'rx' && (t.x as RTCRtpReceiver).track?.kind === 'audio' && t.pc?.connectionState !== 'closed' && t.pc?.signalingState !== 'closed' && !foreign(t.pc))
+  return taps.filter((t) => t.dir === 'rx' && (t.x as RTCRtpReceiver).track?.kind === 'audio' && t.pc?.connectionState !== 'closed' && t.pc?.signalingState !== 'closed')
 }
 
 let missingFields: string[] | null = null
