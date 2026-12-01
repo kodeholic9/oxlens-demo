@@ -109,6 +109,15 @@ hidden_allowed = false
 ops_allowed = false
 hook_allowed = false
 
+[[hub.auth.api_keys]]
+key = "ox_k_ops"
+secret = "ox_s_ops"
+name = "ops"
+participant_types = []
+hidden_allowed = false
+ops_allowed = true
+hook_allowed = false
+
 [[unit]]
 id = "demo-local"
 kind = "process"
@@ -208,6 +217,7 @@ async function up() {
   console.log(`  채팅     ${CHAT ? CHAT_DB : `없음 — ${CHAT_SEED} 가 없다(oxlens-sfu 에서 cargo build -p oxhubd --bin chat_seed)`}`)
   for (const l of appLine) console.log(`  ${l.trim()}`)
   console.log(`  로그     ${join(LOCAL, 'log')}/`)
+  console.log(`  관측     ${join(SFU, 'target', 'debug', 'oxadmin')} --hub 127.0.0.1:${PORT.hub} --api-key ox_k_ops --api-secret ox_s_ops <명령>`)
   console.log('Ctrl+C 로 모두 내린다(다른 창에서는 npm run local:down)')
 
   // 하나가 죽으면 나머지도 내린다
