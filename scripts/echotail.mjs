@@ -1,5 +1,5 @@
 // author: kodeholic (powered by Claude)
-// 에코 봇 되울림의 끝맺음 — 계기판(clip.ts)과 check:echo(scripts/check-echo.mjs)가 같이 쓴다. 노드 스크립트도 읽도록 JS 로 두고 형은 echotail.d.ts 에 둔다.
+// 에코 봇 되울림의 끝맺음 — check:echo(scripts/check-echo.mjs)가 쓴다. 계기판의 말 앞뒤 손실은 SDK 의 말 단위 결과(loopback — 끝맺음은 「맞은 범위 뒤」로 센다 · SDK:RULE-DIAG-FRAMES)를 쓴다.
 // 봇은 되울림 끝에 Opus 무음 프레임(0xF8 0xFF 0xFE · 3 바이트) 다섯과 DTX 표지(0xF8 · 1 바이트) 하나를 붙인다(oxlens-sfu crates/oxbotd echo.rs TAIL · 정:IMPL-OPS-BOT-UNIT 「에코 — 음성」 끝맺음).
 // 프레임 크기만 본다 — check:echo 의 탭은 내용 지문을 남기지 않는다.
 

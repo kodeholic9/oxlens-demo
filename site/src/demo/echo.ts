@@ -7,31 +7,21 @@
 //   · 목소리가 돌아오기까지 = 허가를 쥔 채 손을 뗀 때부터 돌아온 소리의 첫 패킷 도착까지 — 받는 트랙 getStats 를 20ms 마다 보고, 패킷 수가 처음 는 보고의
 //     `lastPacketReceivedTimestamp`(그 묶음의 마지막 패킷 도착 시각 · 페이지와 같은 시계)를 쓴다. 크로뮴은 수가 묶음으로 늘어(약 50ms 간격) 묶음 안 첫 패킷보다
 //     최대 그 묶음 길이만큼 크게 나온다. 그 필드가 없으면 처음 는 것을 본 시각.
-// 말할 때마다 계기판에 한 줄(dash.addTurn): 보낸 음성 프레임과 돌아온 되울림 프레임을 내용으로 맞대어 말 앞 · 말 끝 손실을 낸다(../dash/clip.ts · 기준 3GPP TS 22.179 R-6.15.3.2-016 · -017 0 ms).
-//   보낸 창 = 누른 때 ~ 실제로 놓은 때 + 500ms · 돌아온 창 = 손을 뗀 때 ~ 되울림이 끝난 때 + 1s(check:echo 와 같은 창).
-// 값은 SDK 공개 표면만 쓴다(room.ptt 의 state · speaker 사건 · RemoteTrack.getStats). 프레임은 이 페이지가 건 통과 변환(../diag/probe.ts)으로 읽는다.
-import { OxLensError, type PttState, type RemoteTrack } from '@oxlens/sdk'
+// 말할 때마다 계기판에 한 줄(dash.addTurn): 말 앞 · 말 끝 손실은 SDK 의 말 단위 결과(client.diagnostics 'talk' — 받은 말의 loopback · SDK:RULE-DIAG-FRAMES)를 그대로 쓴다
+//   (기준 3GPP TS 22.179 R-6.15.3.2-016 · -017 0 ms). SDK 가 보낸 말 · 되돌아온 말의 프레임을 내용으로 맞대고, 봇이 붙인 끝맺음은 「맞은 범위 뒤」로만 센다 — 이 페이지는 프레임을 따로 재지 않는다.
+// 값은 SDK 공개 표면만 쓴다(room.ptt 의 state · speaker 사건 · RemoteTrack.getStats · diagnostics 'talk').
+import { OxLensError, type PttState, type RemoteTrack, type Talk } from '@oxlens/sdk'
 import { el } from '../chrome'
-import { measureClip } from '../dash/clip'
-import { audioFrames, framing } from '../diag/probe'
 import { mountDemo, type Joined } from './shell'
 import { EchoCamera, videoEcho } from './vecho'
 
 const RETURN_POLL_MS = 20
 const RETURN_GIVE_UP_MS = 15_000
-/** 되울림이 끝난 뒤 늦게 닿는 프레임을 기다리는 시간 */
-const SETTLE_MS = 1000
 /** 놓은 뒤 이만큼 되울림이 안 오면 그 판은 버린다(봇이 들은 것이 없다) */
 const TURN_GIVE_UP_MS = 20_000
-const abs = (): number => performance.timeOrigin + performance.now()
 
 interface PendingTurn {
-  readonly pressAt: number
-  readonly liftAt: number
-  /** 실제로 놓은 때 — SDK 가 말끝(pttTailMs)을 보낸 뒤 release() 가 풀린 때 */
-  readonly releaseAt: number
   readonly accessMs: number | null
-  echoing: boolean
   readonly expire: ReturnType<typeof setTimeout>
 }
 
@@ -128,19 +118,18 @@ function echo(j: Joined): () => void {
   let holding = false
   let watch = 0
   // 이번 판 — 누른 때 · 마지막 접근 시간 · 놓은 뒤 되울림을 기다리는 판
-  let pressAt: number | null = null
+  let pressed = false
   let accessMs: number | null = null
   let pending: PendingTurn | null = null
-  const timers = new Set<ReturnType<typeof setTimeout>>()
-  const settle = (t: PendingTurn, endAt: number): void => {
-    clearTimeout(t.expire)
-    const h = setTimeout(() => {
-      timers.delete(h)
-      if (!framing('tx') || !framing('rx')) { dash.addTurn({ accessMs: t.accessMs, clip: null, why: 'no-frames' }); return }
-      const clip = measureClip(audioFrames('tx', t.pressAt, t.releaseAt + 500), audioFrames('rx', t.liftAt, endAt + SETTLE_MS))
-      dash.addTurn(clip ? { accessMs: t.accessMs, clip } : { accessMs: t.accessMs, clip: null, why: 'unmatched' })
-    }, SETTLE_MS)
-    timers.add(h)
+  /** 되울림 한 번이 끝나 SDK 가 받은 말 하나를 냈다(남이 말한 · 이 방) — 기다리던 판에 붙인다 · 프레임이 없으면(통과 변환 없는 기기) 잴 수 없음 */
+  const settle = (t: Talk): void => {
+    const p = pending
+    if (!p || t.dir !== 'rx' || t.room_id !== room.id || t.speaker === userId) return
+    pending = null
+    clearTimeout(p.expire)
+    const n = (t.frames as { n?: number }).n ?? 0
+    if (!n) { dash.addTurn({ accessMs: p.accessMs, clip: null, why: 'no-frames' }); return }
+    dash.addTurn(t.loopback ? { accessMs: p.accessMs, clip: t.loopback } : { accessMs: p.accessMs, clip: null, why: 'unmatched' })
   }
   const botIn = (list: readonly { participantType: string }[]): boolean => list.some((p) => p.participantType === 'bot')
   let botHere = botIn(room.participants)
@@ -196,7 +185,7 @@ function echo(j: Joined): () => void {
     }
     holding = true
     watch++
-    pressAt = abs()
+    pressed = true
     accessMs = null
     fail(null)
     ptt.press({ source: 'user' }).catch((e: unknown) => { if (e instanceof OxLensError) fail(`Couldn't start talking — ${e.name}`) })
@@ -207,15 +196,14 @@ function echo(j: Joined): () => void {
     // 허가 전이면(아직 말을 못 했다) SDK 가 곧바로 놓는다. 쥔 채 뗐으면 SDK 가 말끝(pttTailMs)을 보낸 뒤 놓고 그때 release() 가 풀린다(SDK:RULE-FLR-TALK-TAIL)
     const talked = ptt.state.phase === 'has_permission'
     const liftedAt = performance.now()
-    const liftAbs = abs()
     void ptt.release().catch(() => undefined).then(() => {
       // 말끝 중에 다시 눌렀다 — SDK 가 놓지 않고 말을 이었다(같은 판이 이어진다)
       if (!talked || holding) return
-      if (pressAt !== null) {
+      if (pressed) {
         if (pending) clearTimeout(pending.expire)
         const expire = setTimeout(() => { if (pending?.expire === expire) pending = null }, TURN_GIVE_UP_MS)
-        pending = { pressAt, liftAt: liftAbs, releaseAt: abs(), accessMs, echoing: false, expire }
-        pressAt = null
+        pending = { accessMs, expire }
+        pressed = false
       }
       // 「목소리가 돌아오기까지」는 손을 뗀 때부터 잰다 — 사람이 느끼는 시점(이어 보낸 시간이 들어간다)
       void watchReturn(liftedAt)
@@ -247,11 +235,9 @@ function echo(j: Joined): () => void {
   offs.push(ptt.on('state', (_s: PttState) => draw()))
   offs.push(ptt.on('speaker', (e) => {
     speaker = e.userId
-    const p = pending
-    if (p && e.userId !== null && e.userId !== userId) p.echoing = true
-    else if (p?.echoing) { pending = null; settle(p, abs()) }
     draw()
   }))
+  offs.push(client.diagnostics.on('talk', settle))
   offs.push(ptt.on('denied', () => fail("You can't talk right now. Press again in a moment.")))
   // 봇이 명단에 서면 말하기를 켠다 · 봇이 빠지면(봇 유닛이 다시 붙는 사이) 다시 기다린다 — 누르던 중이면 놓는다
   offs.push(room.on('participants', (list) => {
@@ -281,9 +267,8 @@ function echo(j: Joined): () => void {
     void (v ? v() : Promise.resolve()).finally(() => void camera.dispose())
     watch++
     if (pending) clearTimeout(pending.expire)
-    timers.forEach((h) => clearTimeout(h))
     offs.forEach((off) => off())
   }
 }
 
-mountDemo('echo', { onJoined: echo, dash: 'echo', frames: true, adaptiveStream: false })
+mountDemo('echo', { onJoined: echo, dash: 'echo', adaptiveStream: false })

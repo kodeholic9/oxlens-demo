@@ -14,7 +14,7 @@
 import type { OxLensClient, Ptt, PttState, Quality } from '@oxlens/sdk'
 import { el } from '../chrome'
 import { drawBars, drawChart } from './chart'
-import type { Clip } from './clip'
+import type { Loopback as Clip } from '@oxlens/sdk'
 import { ConnWatch, LEVEL_SIGN, LEVEL_TEXT, linkText, roomText, sessionText, type ConnLevel, type PcState } from './conn'
 import { ACCESS, CLIPPING, LATE_ENTRY, MARK_SIGN, MARK_TEXT, P95_MIN_SAMPLES, VIDEO_LOSS, VOICE_LOSS, p95, type Mark, type Standard } from './standards'
 import { derive, parseStats, type Sample, type ServerRaw } from './stats'
@@ -363,13 +363,13 @@ export class Dash {
         note: why === 'no-frames' ? "This browser can't read the sent and returned audio frames, so this can't be measured." : "Couldn't match the sent speech with the returned speech.",
       }
     }
-    const lossy = done.filter((t) => t.clip.startLossMs > 0 || t.clip.endLossMs > 0)
-    const worst = Math.max(...done.map((t) => Math.max(t.clip.startLossMs, t.clip.endLossMs)))
+    const lossy = done.filter((t) => t.clip.start_loss_ms > 0 || t.clip.end_loss_ms > 0)
+    const worst = Math.max(...done.map((t) => Math.max(t.clip.start_loss_ms, t.clip.end_loss_ms)))
     const latest = (done[done.length - 1] as Turn & { clip: Clip }).clip
-    const mid = done.reduce((a, t) => a + t.clip.midLostFrames, 0)
+    const mid = done.reduce((a, t) => a + t.clip.mid_lost_frames, 0)
     return {
       label: std.label, short: 'Clipping', std, mark: lossy.length ? 'fail' : 'pass',
-      value: `latest start ${latest.startLossMs} ms · end ${latest.endLossMs} ms · clipped ${lossy.length} of ${done.length}`,
+      value: `latest start ${latest.start_loss_ms} ms · end ${latest.end_loss_ms} ms · clipped ${lossy.length} of ${done.length}`,
       shortValue: `${worst}ms`,
       note: `Sent means the audio frames produced by this browser's encoder. Speech cut off at the microphone before sending is not counted.${mid ? ` ${mid} frame(s) missing in the middle.` : ''}`,
     }
@@ -484,7 +484,7 @@ export class Dash {
       const tr = el('tr')
       const c = t.clip
       const cell = (v: number | null, bad: boolean): HTMLTableCellElement => { const td = el('td', bad ? 'bad' : '', v === null ? '—' : `${v} ms`); return td }
-      tr.append(el('td', '', String(i)), cell(c ? c.sentMs : null, false), cell(c ? c.startLossMs : null, (c?.startLossMs ?? 0) > 0), cell(c ? c.endLossMs : null, (c?.endLossMs ?? 0) > 0),
+      tr.append(el('td', '', String(i)), cell(c ? c.sent_ms : null, false), cell(c ? c.start_loss_ms : null, (c?.start_loss_ms ?? 0) > 0), cell(c ? c.end_loss_ms : null, (c?.end_loss_ms ?? 0) > 0),
         cell(t.accessMs === null ? null : Math.round(t.accessMs), t.accessMs !== null && t.accessMs >= ACCESS.limit))
       table.append(tr)
     }

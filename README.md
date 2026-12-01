@@ -221,7 +221,7 @@ npm start
 |---|---|---|
 | PTT access time | p95 < 300 ms · 3GPP TS 22.179 KPI 1 | `room.ptt` 의 `state` 가 움직인 때(마이크 준비 또는 요청)부터 `has_permission` 까지. 차례를 기다린 것은 빼고 p95. 20회 앞은 「표본 부족」 |
 | Late call entry time(음성무전) | p95 < 150 ms · 3GPP TS 22.179 KPI 4a | 남이 말하는 중에 들어왔을 때만 — 방 입장 요청부터 그 말의 첫 패킷 도착까지 |
-| Initial / trailing voice loss(에코) | 0 ms · 3GPP TS 22.179 R-6.15.3.2-016 · -017 | 말할 때마다 보낸 음성 프레임과 돌아온 되울림 프레임을 내용(페이로드 지문)으로 맞대어 앞 · 끝에서 빠진 길이(RTP 시각). 에코 페이지는 그래서 진단 판이 아니어도 프레임 통과 변환을 건다(`src/diag/probe.ts` `installTap`) — 못 걸면(기기 미지원 · 다른 계측이 먼저) 「측정 불가」. 인코더 앞(마이크 · 음성 처리)에서 잘린 말은 이 값에 들지 않는다 |
+| Initial / trailing voice loss(에코) | 0 ms · 3GPP TS 22.179 R-6.15.3.2-016 · -017 | 말할 때마다 보낸 음성 프레임과 돌아온 되울림 프레임을 내용(페이로드 지문)으로 맞대어 앞 · 끝에서 빠진 길이(RTP 시각). 맞대기는 SDK 가 한다(말 단위 결과 `client.diagnostics.on('talk')` 의 `loopback` — SDK 정의서 RULE-DIAG-FRAMES) · 페이지는 그 값을 그린다 — 통과 변환을 못 걸면(기기 미지원 · 다른 계측이 먼저) 「측정 불가」. 인코더 앞(마이크 · 음성 처리)에서 잘린 말은 이 값에 들지 않는다 |
 | Packet loss (voice) · (video) | < 3 % · < 1 % · ITU-T G.1010 Table I.1 | 받는 쪽 inbound-rtp `packetsLost` · 보내는 쪽 `LocalTrack.getStats()` 의 remote-inbound-rtp — 들어온 뒤 누계, 둘 중 나쁜 쪽 |
 
 기준이 없는 지표는 값만 두고 「표준 기준 없음」 — RTT · Jitter · Jitter buffer · Concealment · Bitrate · FPS · 받는 해상도 · Simulcast layers · Freezes. 입에서 귀까지(KPI 3)는 브라우저가 캡처 · 재생 시각을 주지 않아 재지 않는다.

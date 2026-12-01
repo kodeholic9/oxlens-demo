@@ -24,7 +24,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { chromium } from 'playwright'
-import { cutEchoTail, ECHO_TAIL_BYTES } from '../site/src/dash/echotail.js'
+import { cutEchoTail, ECHO_TAIL_BYTES } from './echotail.mjs'
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const LOCAL = join(ROOT, '.local')
@@ -32,7 +32,7 @@ const FRAME_MS = 20
 const TS_PER_MS = 48
 const GAP_MS = 40
 // 봇은 되울림 끝에 Opus 무음 프레임(0xF8 0xFF 0xFE · 3 바이트) 다섯 개와 DTX 표지(TOC 한 바이트) 하나를 붙인다(oxlens-sfu crates/oxbotd echo.rs TAIL · 정:IMPL-OPS-BOT-UNIT 「에코 — 음성」 끝맺음)
-// 떼는 규칙은 계기판과 같은 한 곳(site/src/dash/echotail.js) — 정확히 그 꼴일 때만 뗀다
+// 떼는 규칙은 한 곳(./echotail.mjs) — 정확히 그 꼴일 때만 뗀다
 
 function arg(name, d) {
   const i = process.argv.indexOf(name)
