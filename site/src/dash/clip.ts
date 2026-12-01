@@ -30,7 +30,7 @@ export interface Clip {
 
 const TS_PER_MS = 48
 const FRAME_MS = 20
-/** 봇이 되울림 끝에 붙이는 Opus 무음 프레임(0xF8 0xFF 0xFE · 3 바이트) 수 — bots/echo TAIL_SILENCE_FRAMES */
+/** 봇이 되울림 끝에 붙이는 Opus 무음 프레임(0xF8 0xFF 0xFE · 3 바이트) 수 — oxlens-sfu crates/oxbotd echo.rs TAIL_SILENCE_FRAMES */
 const TAIL_SILENCE = 5
 
 function unwrap(values: readonly number[], mod: number): number[] {

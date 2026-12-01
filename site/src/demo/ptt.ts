@@ -1,9 +1,8 @@
 // author: kodeholic (powered by Claude)
-// ② 음성무전 — 방 코드로 여럿이 든다. 반이중 음성(PTT · 발언권) · 같은 마이크를 full/half duplex 로 전환 · 전이중 영상 켜고 끄기 · 혼자면 에코 봇 부르기.
+// ② 음성무전 — 방 코드로 여럿이 든다. 반이중 음성(PTT · 발언권) · 같은 마이크를 full/half duplex 로 전환 · 전이중 영상 켜고 끄기.
 // · 마이크는 하나다 — ptt.enable() 이 반이중으로 발행한 LocalTrack 을 LocalTrack.setDuplex('full'|'half') 로 바꾼다. 다시 발행 · 재협상 없이 트랙 설정 요청 하나(SDK:RULE-PUB-DUPLEX-SWITCH).
 //   full 이면 상대에게 내 개인 소리 트랙이 살아나고(active) 발언권 없이 들린다. half 로 돌아가면 그 트랙이 잠들고 소리는 다시 발언권을 따른다.
 // · 영상은 전이중 카메라 하나(client.media.enableCamera · 단일 레이어) — 켜면 상대 격자에 칸이 생기고 끄면(stop) 사라진다. 영상무전(반이중 영상)은 넣지 않는다(20260624 보류).
-// · 에코 봇은 음성 에코의 bots/echo 를 그대로 쓴다 — 앱 서버 POST /bot 이 이 방에 들인다. 봇은 발언권으로 들은 말만 되돌려 준다(full duplex 소리는 되돌리지 않는다).
 // · 손을 떼면 SDK 가 말끝(pttTailMs 300ms)을 보낸 뒤 놓는다(SDK:RULE-FLR-TALK-TAIL) — 그동안 발언권은 has_permission 그대로 · 다시 누르면 말을 잇는다.
 // · 늦은 호 진입(계기판 · 3GPP TS 22.179 KPI 4a) — 다른 사람이 말하는 중에 들어왔으면, 방 입장 요청(joinAt)부터 그 말의 첫 패킷이 이 브라우저에 닿을 때까지.
 // 값은 SDK 공개 표면만 쓴다(room.ptt · client.media · LocalTrack · RemoteTrack).
@@ -66,23 +65,10 @@ const STOPPED: Partial<Record<NonNullable<PttState['lastEnd']>, string>> = {
   arm_failed: 'Microphone failed · release and press again',
 }
 
-const BOT_ERROR: Record<string, string> = {
-  bot_unreachable: "Couldn't start the echo bot. Please try again in a moment.",
-  bot_failed: "Couldn't start the echo bot. Please try again in a moment.",
-  bot_busy: 'The echo bot is busy right now. Please try again in a moment.',
-}
-
 const LATE_POLL_MS = 20
 /** 들어간 뒤 이 안에 남의 말이 알려지면 「들어올 때 이미 말하는 중」으로 본다(입장 응답의 발언권 상태) */
 const LATE_SPEAKER_MS = 500
 const LATE_GIVE_UP_MS = 5000
-
-async function summonBot(code: string): Promise<void> {
-  const r = await fetch('/bot', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ demo: 'ptt', code }) })
-  if (r.ok) return
-  const b = (await r.json().catch(() => ({}))) as { error?: string }
-  throw new Notice(BOT_ERROR[String(b.error)] ?? `Couldn't call the echo bot — ${String(b.error ?? r.status)}`)
-}
 
 /** 진단 판(로컬)에서만 — 무전 버튼 · 상태 사건을 모아 3초마다 POST /diag(kind ptt-ui · .local/log/diag.jsonl). 진단 판이 아니면 아무것도 안 한다 */
 class UiLog {
@@ -121,7 +107,7 @@ function seg(label: string, sub: string): HTMLButtonElement {
 }
 
 function ptt(j: Joined): () => void {
-  const { client, room, userId, slot, dash, ticket } = j
+  const { client, room, userId, slot, dash } = j
   const floor = room.ptt
   floor.input = 'hold'
 
@@ -148,9 +134,7 @@ function ptt(j: Joined): () => void {
   muteBtn.hidden = true
   const camBtn = el('button', '', 'Turn on video')
   camBtn.type = 'button'
-  const botBtn = el('button', '', 'Call echo bot')
-  botBtn.type = 'button'
-  tools.append(muteBtn, camBtn, botBtn)
+  tools.append(muteBtn, camBtn)
 
   const talkers = el('p', 'muted radio-full')
   talkers.hidden = true
@@ -158,13 +142,12 @@ function ptt(j: Joined): () => void {
   grant.hidden = true
   const sound = el('p', 'echo-sound', 'Sound is off. Tap the screen once to turn it on.')
   sound.hidden = true
-  const hint = el('p', 'muted radio-hint', 'On your own? Call the echo bot. It plays back whatever you say while holding the button.')
   const err = el('p', 'error')
   err.setAttribute('role', 'alert')
   err.hidden = true
 
   const tiles = new Tiles(userId, { keepEmpty: false, strip: true })
-  box.append(now, state, btn, modes, tools, talkers, grant, sound, err, hint)
+  box.append(now, state, btn, modes, tools, talkers, grant, sound, err)
   slot.append(tiles.root, box)
 
   let ready = false
@@ -175,7 +158,6 @@ function ptt(j: Joined): () => void {
   let mic: LocalTrack | null = null
   let cam: LocalTrack | null = null
   let camBusy = false
-  let botBusy = false
   const offs: (() => void)[] = []
   /** 놓는 중에 눌렀다 — SDK 가 쉬는 상태로 돌아오면 누름을 넣는다 */
   let wantPress = false
@@ -241,9 +223,6 @@ function ptt(j: Joined): () => void {
     camBtn.textContent = cam ? 'Turn off video' : 'Turn on video'
     camBtn.setAttribute('aria-pressed', String(cam !== null))
     camBtn.disabled = camBusy
-    const botHere = room.participants.some((p) => p.participantType === 'bot')
-    botBtn.textContent = botHere ? 'Echo bot is here' : 'Call echo bot'
-    botBtn.disabled = botBusy || botHere
   }
 
   /** full duplex 로 말하는 사람 — 살아 있는 개인 소리 트랙의 주인 */
@@ -343,14 +322,6 @@ function ptt(j: Joined): () => void {
     }
   }
 
-  const callBot = async (): Promise<void> => {
-    if (botBusy) return
-    botBusy = true
-    fail(null)
-    draw()
-    try { await summonBot(ticket.code) } catch (e) { fail(describe(e)) } finally { botBusy = false; draw() }
-  }
-
   offs.push(bindHold(btn, down, up))
   // 진단 — 버튼 원 사건(터치 취소 · 포인터 놓침 · 길게 누름 메뉴로 뗌이 빠지는지 본다)
   for (const name of ['pointerdown', 'pointerup', 'pointercancel', 'lostpointercapture', 'contextmenu', 'keydown', 'keyup'] as const) {
@@ -363,7 +334,6 @@ function ptt(j: Joined): () => void {
   click(fullBtn, () => void setDuplex('full'))
   click(muteBtn, () => void toggleMute())
   click(camBtn, () => void toggleCam())
-  click(botBtn, () => void callBot())
   const wake = (): void => { void client.media.startAudio().catch(() => undefined) }
   document.addEventListener('pointerdown', wake)
   offs.push(() => document.removeEventListener('pointerdown', wake))
@@ -385,7 +355,6 @@ function ptt(j: Joined): () => void {
   // 회수 — 손이 아직 눌려 있으면 holding 은 그대로 둔다(뗄 때까지 「손을 떼고 다시 누르세요」 · 뗌은 SDK 가 쉬는 상태라 아무 일도 안 한다)
   offs.push(floor.on('revoked', () => fail('Your floor was revoked. Press again.')))
   offs.push(floor.on('granted', () => fail(null)))
-  offs.push(room.on('participants', () => draw()))
   offs.push(client.on('audioPlayback', (ok) => { sound.hidden = ok }))
   offs.push(dash.onGrant((g) => { grant.hidden = false; grant.textContent = `Floor grant ${g.ms.toFixed(0)} ms${g.queued ? ' (includes queue wait)' : ''}` }))
   tiles.follow(room, drawTalkers)

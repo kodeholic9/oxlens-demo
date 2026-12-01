@@ -83,4 +83,4 @@ Visitors are mostly on phones. The site is a live demo: every page except the ho
 ## 6. Current state (for reference)
 
 - Live local build: https://192.168.0.25:5590 (LAN only) · source `oxlens-demo` (`site/index.html`, `site/src/home.css`, `site/src/demo/*`, `site/src/dash/*`).
-- What works and must stay: echo (voice, optional camera with simulcast layers), radio (floor, duplex switch, video strip, echo bot), meeting (simulcast grid, chat, invite QR), stats strip with official-standard verdicts and connection state.
+- What works and must stay: echo (voice, optional camera with simulcast layers), radio (floor, duplex switch, video strip), meeting (simulcast grid, chat, invite QR), stats strip with official-standard verdicts and connection state.

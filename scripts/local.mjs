@@ -1,6 +1,6 @@
 // author: kodeholic (powered by Claude)
-// 맥에서 데모 한 벌을 한 번에 띄우고 내린다 — hub(+ sfud · 봇 유닛 oxbotd) · 음성무전용 에코 봇(bots/echo) · 앱 서버. 의존성 없음.
-// 에코 데모의 봇은 hub 감독자가 띄우는 봇 유닛 oxbotd 다(봇 방 `bot:"echo"` — 연:RULE-ROOM-BOT-ROOM). bots/echo 는 음성무전 방에 부르는 봇(앱 서버 POST /bot)만 맡는다.
+// 맥에서 데모 한 벌을 한 번에 띄우고 내린다 — hub(+ sfud · 봇 유닛 oxbotd) · 앱 서버. 의존성 없음.
+// 에코 데모의 봇은 hub 감독자가 띄우는 봇 유닛 oxbotd 다(봇 방 `bot:"echo"` — 연:RULE-ROOM-BOT-ROOM).
 //   node scripts/local.mjs up [--https] [--no-build]   띄운다(앞에 붙어 있다 · Ctrl+C 로 모두 내린다)
 //   node scripts/local.mjs down                         다른 창에서 띄운 것까지 내린다(.local/pids.json)
 // hub · sfud · oxbotd 는 형제 저장소 oxlens-sfu 의 바이너리를 쓴다(짓지 않는다 — 그 target 은 다른 작업과 같이 쓴다).
@@ -17,8 +17,6 @@ const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const SFU = resolve(process.env.OXLENS_SFU_DIR ?? join(ROOT, '..', 'oxlens-sfu'))
 const LOCAL = join(ROOT, '.local')
 const PIDS = join(LOCAL, 'pids.json')
-const BOT_DIR = join(ROOT, 'bots', 'echo')
-const BOT_BIN = join(BOT_DIR, 'target', 'release', 'oxlens-echo-bot')
 const CHAT_SEED = join(SFU, 'target', 'debug', 'chat_seed')
 const CHAT_DB = `sqlite:${join(LOCAL, 'data', 'chat.db')}`
 const CHAT = existsSync(CHAT_SEED)
@@ -30,7 +28,6 @@ const PORT = {
   sfuMedia: env('LOCAL_SFU_MEDIA_PORT', 20031),
   botGrpc: env('LOCAL_BOT_GRPC_PORT', 50291),
   bus: env('LOCAL_BUS_PORT', 7491),
-  bot: env('LOCAL_BOT_PORT', 5591),
   app: env('PORT', 5590),
 }
 
@@ -98,7 +95,7 @@ jwt_secret = "oxlens-demo-local"
 key = "ox_k_demo"
 secret = "ox_s_demo"
 name = "demo"
-participant_types = [0, 1, 2]
+participant_types = [0, 1]
 hidden_allowed = false
 ops_allowed = false
 hook_allowed = false
@@ -155,14 +152,13 @@ async function up() {
   if (!existsSync(join(ROOT, 'node_modules', '@oxlens', 'sdk', 'dist', 'index.js'))) throw new Error('웹 SDK 배포본이 없다 — npm install 뒤 ../oxlens-sdk-web 에서 npm run build')
   if (BUILD) {
     run('사이트 짓기(vite build)', 'npm', ['run', 'build', '--silent'], ROOT)
-    run('음성무전 에코 봇 짓기(cargo build --release)', 'cargo', ['build', '--release', '-j', '4'], BOT_DIR)
-  } else if (!existsSync(BOT_BIN) || !existsSync(join(ROOT, 'build', 'index.html'))) {
+  } else if (!existsSync(join(ROOT, 'build', 'index.html'))) {
     throw new Error('--no-build 인데 산출물이 없다 — 한 번은 짓기를 거친다')
   }
 
   mkdirSync(join(LOCAL, 'log'), { recursive: true })
   // 앞 실행의 로그는 .prev 로 하나 남긴다 — 다시 띄워도 직전 판(예: 부장님 확인 판)의 근거가 지워지지 않게
-  for (const name of ['hub', 'echo-bot', 'app']) {
+  for (const name of ['hub', 'app']) {
     const f = join(LOCAL, 'log', `${name}.out`)
     if (existsSync(f)) renameSync(f, join(LOCAL, 'log', `${name}.prev.out`))
   }
@@ -197,10 +193,8 @@ async function up() {
       if (Date.now() > until) throw new Error('hub 가 30s 안에 ready 가 되지 않았다 — .local/log/hub.out')
       await new Promise((r2) => setTimeout(r2, 300))
     }
-    start('echo-bot', BOT_BIN, ['--listen', `127.0.0.1:${PORT.bot}`, '--dump-dir', join(LOCAL, 'log', 'echo-ogg')], { cwd: BOT_DIR })
-    await waitPort(PORT.bot, 'echo-bot')
     start('app', process.execPath, [join(ROOT, 'server', 'server.mjs'), ...(HTTPS ? ['--https'] : [])], {
-      env: { OXLENS_BASE: base, OXLENS_ECHO_BOT: `http://127.0.0.1:${PORT.bot}`, PORT: String(PORT.app), OXLENS_DEMO_DIAG_FILE: join(LOCAL, 'log', 'diag.jsonl'), OXLENS_DEMO_DIAG_OGG: join(LOCAL, 'log', 'echo-ogg'), ...(CHAT ? { OXLENS_CHAT_SEED: CHAT_SEED, OXLENS_CHAT_DB: CHAT_DB } : {}) },
+      env: { OXLENS_BASE: base, PORT: String(PORT.app), OXLENS_DEMO_DIAG_FILE: join(LOCAL, 'log', 'diag.jsonl'), ...(CHAT ? { OXLENS_CHAT_SEED: CHAT_SEED, OXLENS_CHAT_DB: CHAT_DB } : {}) },
     })
     await waitPort(PORT.app, 'app')
   } catch (e) {
@@ -211,7 +205,6 @@ async function up() {
   const appLine = readFileSync(join(LOCAL, 'log', 'app.out'), 'utf8').trim().split('\n').filter((l) => l.startsWith('oxlens demo') || l.includes('폰'))
   console.log('\n떴다 —')
   console.log(`  hub      ${base}  (sfud 미디어 UDP ${PORT.sfuMedia} · 제어 ${PORT.sfuGrpc} · 봇 유닛 ${PORT.botGrpc})`)
-  console.log(`  음성무전 에코 봇  http://127.0.0.1:${PORT.bot}/rooms`)
   console.log(`  채팅     ${CHAT ? CHAT_DB : `없음 — ${CHAT_SEED} 가 없다(oxlens-sfu 에서 cargo build -p oxhubd --bin chat_seed)`}`)
   for (const l of appLine) console.log(`  ${l.trim()}`)
   console.log(`  로그     ${join(LOCAL, 'log')}/`)

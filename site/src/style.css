@@ -296,7 +296,7 @@ a.card:hover { border-color: var(--accent); }
 .meet-tools { margin-top: 12px; }
 .radio-tools button, .meet-tools button { flex: 1 1 120px; }
 .radio-tools button[aria-pressed="true"], .meet-tools button[aria-pressed="true"] { border-color: var(--accent); }
-.radio-full, .radio-grant, .radio-hint { font-size: 0.85rem; overflow-wrap: anywhere; }
+.radio-full, .radio-grant { font-size: 0.85rem; overflow-wrap: anywhere; }
 
 /* 영상 격자 — 좁은 화면 세로: 한 사람이면 한 칸 넓게, 둘 이상이면 두 칸씩 */
 .tiles { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin: 0 0 16px; }

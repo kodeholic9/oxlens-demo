@@ -22,7 +22,7 @@ export default defineConfig({
     rollupOptions: { input: Object.fromEntries(PAGES.map((p) => [p, resolve(SITE, `${p}.html`)])) },
   },
   server: {
-    proxy: { '/token': APP_SERVER, '/bot': APP_SERVER },
+    proxy: { '/token': APP_SERVER },
     fs: { allow: [searchForWorkspaceRoot(HERE), SDK] },
   },
 })
