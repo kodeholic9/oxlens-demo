@@ -10,8 +10,9 @@
 //     SDK 는 소리 경로 API 를 따로 두지 않는다(SDK:RULE-SRC-DEVICE-WATCH 「Android 소리 경로」 — 경로 고르기 = 입력 장치 고르기) — 그래서 이 화면은 앱 몫이다.
 // 장치가 빠질 때: 고른 장치가 사라지면 화면을 「자동」으로 돌리고 자동으로 다시 잡는다(앱이 든 고름이라 앱이 푼다).
 //   자동인데 오디오 입력 장치가 빠지는 것은 SDK 가 다시 잡는다(SDK:RULE-SRC-DEVICE-WATCH — 기본 별칭으로 잡힌 트랙은 그 kind 장치가 줄면 다시 잡는다).
-import { OxLensError, type OxLensClient } from '@oxlens/sdk'
+import { OxLensError, type OxLensClient, type Transition } from '@oxlens/sdk'
 import { el } from '../chrome'
+import { INITIAL, keysVolume, step, type ModeEvent, type ModeState } from './audiomode'
 
 /** Chromium 이 내는 Android 경로 장치 이름 → 화면 문구(일반어) · 보이는 순서 */
 const ROUTES: readonly (readonly [string, string])[] = [
@@ -31,6 +32,10 @@ export class AudioRoute {
   private readonly now = el('p', 'route-now muted')
   private readonly pick = el('div', 'route-pick')
   private readonly err = el('p', 'error')
+  /** 오디오 모드 · 마이크 상태 · 볼륨 한 줄(Android 경로 장치가 있을 때만 — audiomode.ts) */
+  private readonly mode = el('p', 'route-now route-mode muted')
+  private est: ModeState = INITIAL
+  private gate = false
   private list: MediaDeviceInfo[] = []
   /** 'auto' 또는 고른 장치 id */
   private choice = 'auto'
@@ -41,9 +46,12 @@ export class AudioRoute {
     this.pick.setAttribute('role', 'radiogroup')
     this.pick.setAttribute('aria-label', 'Audio route')
     this.err.hidden = true
-    this.root.append(this.now, this.pick, this.err)
+    this.root.append(this.now, this.mode, this.pick, this.err)
     this.root.hidden = true
     this.offs.push(client.media.devices.on('change', (e) => { void this.onChange(e.removed) }))
+    this.offs.push(client.diagnostics.on('transition', (t) => this.onTransition(t)))
+    this.sampleMic()
+    if ([...document.querySelectorAll('audio[data-oxlens-room]')].some((a) => a instanceof HTMLAudioElement && !a.paused)) this.feed('play')
     const iv = setInterval(() => this.drawNow(), POLL_MS)
     this.offs.push(() => clearInterval(iv))
     void this.refresh()
@@ -87,6 +95,8 @@ export class AudioRoute {
       await this.client.media.switchDevice('audioinput', id)
       this.fail(null)
       const after = this.mic()
+      this.sampleMic()
+      this.feed('route')
       this.note({ ...why, to: id === null ? 'auto' : this.list.find((d) => d.deviceId === id)?.label ?? id.slice(0, 8), micBefore: before?.label ?? null, micAfter: after?.label ?? null, reacquired: before !== after })
     } catch (e) {
       this.fail(`Couldn't change the audio route — ${e instanceof OxLensError ? e.name : String(e)}`)
@@ -98,10 +108,54 @@ export class AudioRoute {
 
   private fail(text: string | null): void { this.err.hidden = text === null; this.err.textContent = text ?? '' }
 
+  private onTransition(t: Transition): void {
+    if (t.label === 'SDK.playout' && t.to === 'playing') { this.feed('play'); return }
+    if (t.layer !== 'PUB') return
+    const a = this.client.media.tracks.find((x) => x.kind === 'audio')
+    if (t.key !== a?.trackId && !t.key.startsWith('audio:')) return
+    if (t.label === 'SDK.gate') this.gate = t.to === 'open'
+    if (t.label === 'SDK.gate' || t.label === 'SDK.cold' || t.label === 'SDK.warm') this.drawNow()
+  }
+
+  /** 마이크 트랙이 살았는지를 추정기에 넣는다 — 경로를 바꾸는 중(트랙을 다시 잡는 중)에는 보지 않는다 */
+  private sampleMic(): void {
+    if (this.busy) return
+    this.feed(this.mic()?.readyState === 'live' ? 'mic-open' : 'mic-release')
+  }
+
+  private feed(e: ModeEvent): void {
+    const next = step(this.est, e)
+    const changed = next.playback !== this.est.playback
+    this.est = next
+    if (changed) this.note({ cause: 'audio-mode', mode: next.mic ? 'call' : 'normal', power: this.power(), playback: next.playback })
+  }
+
+  private power(): string {
+    const a = this.client.media.tracks.find((x) => x.kind === 'audio')
+    if (a?.mediaStreamTrack.readyState !== 'live') return 'Released'
+    if (a.duplex === 'full') return 'On'
+    return this.gate ? 'Talking' : 'Standby'
+  }
+
+  private drawMode(): void {
+    this.mode.hidden = this.routes().length === 0
+    if (this.mode.hidden) return
+    this.sampleMic()
+    const s = this.est
+    const head = el('span', '', `Mic ${this.power()} · ${s.mic ? 'Call mode' : 'Normal mode'} (est.) · Volume keys: ${keysVolume(s)} volume · `)
+    const tail = s.playback === null
+      ? el('span', '', 'Playback: not started')
+      : s.playback === 'media'
+        ? el('span', 'error', 'Playback follows: media volume (est.) — raise media volume if you hear nothing')
+        : el('span', '', 'Playback follows: call volume (est.)')
+    this.mode.replaceChildren(head, tail)
+  }
+
   private drawNow(): void {
     const m = this.mic()
     this.root.hidden = !m
     if (!m) return
+    this.drawMode()
     const name = ROUTE_NAME.get(m.label)
     this.now.textContent = m.readyState === 'live' ? `Mic · ${name ?? (m.label || 'default device')}` : 'Mic · idle (turns back on when you talk)'
   }

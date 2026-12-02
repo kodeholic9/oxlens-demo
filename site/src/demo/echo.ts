@@ -1,10 +1,10 @@
 // author: kodeholic (powered by Claude)
-// ③ 음성 에코 — 누르고 말하고 놓으면, 에코 봇이 받아 둔 말을 발언권을 잡고 그대로 돌려준다. 방은 앱 서버가 봇 방(`bot:"echo"`)으로 짓고 봇은 hub 의 봇 유닛이 스스로 들인다(연:RULE-ROOM-BOT-ROOM).
+// ③ 음성 에코 — 탭하고 말하고 다시 탭하면, 에코 봇이 받아 둔 말을 발언권을 잡고 그대로 돌려준다. 방은 앱 서버가 봇 방(`bot:"echo"`)으로 짓고 봇은 hub 의 봇 유닛이 스스로 들인다(연:RULE-ROOM-BOT-ROOM).
 // 봇이 들기 전의 말은 되돌아오지 않는다 — 명단에 봇(participantType 'bot')이 보이면 말하기를 켠다.
 // 「카메라 켜기」를 누르면 영상 갈래(./vecho.ts)가 붙는다 — 내 카메라 · SFU 를 거쳐 돌아온 영상을 좌우로, 층 상태 표 · 층 고르기를 PTT 아래로. 처음은 카메라 권한을 묻지 않는다.
-// 화면: PTT 버튼(누르는 동안 말하기) · 지금 상태(듣는 중 · 말하는 중 · 되돌려 주는 중) · 지연 둘(context 202611/20261129a §5 ③ E-a):
+// 화면: PTT 버튼(탭하면 말하기 · 다시 탭하면 멈춤 — 화면 아래에 떠 있어 스크롤해도 누를 수 있다 · 20261203) · 지금 상태(듣는 중 · 말하는 중 · 되돌려 주는 중) · 지연 둘(context 202611/20261129a §5 ③ E-a):
 //   · 말하기 허가까지 = 계기판의 PTT grant latency 와 같은 값(Dash.onGrant)
-//   · 목소리가 돌아오기까지 = 허가를 쥔 채 손을 뗀 때부터 돌아온 소리의 첫 패킷 도착까지 — 받는 트랙 getStats 를 20ms 마다 보고, 패킷 수가 처음 는 보고의
+//   · 목소리가 돌아오기까지 = 허가를 쥔 채 멈춤을 탭한 때부터 돌아온 소리의 첫 패킷 도착까지 — 받는 트랙 getStats 를 20ms 마다 보고, 패킷 수가 처음 는 보고의
 //     `lastPacketReceivedTimestamp`(그 묶음의 마지막 패킷 도착 시각 · 페이지와 같은 시계)를 쓴다. 크로뮴은 수가 묶음으로 늘어(약 50ms 간격) 묶음 안 첫 패킷보다
 //     최대 그 묶음 길이만큼 크게 나온다. 그 필드가 없으면 처음 는 것을 본 시각.
 // 말할 때마다 계기판에 한 줄(dash.addTurn): 말 앞 · 말 끝 손실은 SDK 의 말 단위 결과(client.diagnostics 'talk' — 받은 말의 loopback · SDK:RULE-DIAG-FRAMES)를 그대로 쓴다
@@ -13,6 +13,7 @@
 import { OxLensError, type PttState, type RemoteTrack, type Talk } from '@oxlens/sdk'
 import { el } from '../chrome'
 import { mountDemo, type Joined } from './shell'
+import { bindTap } from './tap'
 import { EchoCamera, videoEcho } from './vecho'
 
 const RETURN_POLL_MS = 20
@@ -40,9 +41,9 @@ const LABEL: Record<View, string> = {
 const BUTTON: Record<View, string> = {
   preparing: 'Preparing',
   waiting: 'Please wait',
-  idle: 'Hold to talk',
-  requesting: 'Hold to talk',
-  talking: 'Talking',
+  idle: 'Tap to talk',
+  requesting: 'Tap to cancel',
+  talking: 'Tap to stop',
   echoing: 'Listening',
   blocked: 'Mic off',
 }
@@ -71,12 +72,13 @@ function slotAudio(j: Joined): RemoteTrack | undefined {
 function echo(j: Joined): () => void {
   const { client, room, userId, slot, dash } = j
   const ptt = room.ptt
-  ptt.input = 'hold'
+  // 탭으로 켜고 끈다 — 대기 중 차례가 오면 탭이 수락이다(SDK:IMPL-FLR-BUTTON)
+  ptt.input = 'toggle'
 
   const box = el('section', 'echo')
   const state = el('p', 'echo-state', LABEL.preparing)
   state.setAttribute('aria-live', 'polite')
-  const hint = el('p', 'muted echo-hint', 'Hold the button while you talk. Let go, and the bot plays back exactly what it heard.')
+  const hint = el('p', 'muted echo-hint', 'Tap the button and talk. Tap again, and the bot plays back exactly what it heard.')
   const btn = el('button', 'ptt-big', BUTTON.preparing)
   btn.type = 'button'
   btn.disabled = true
@@ -87,7 +89,7 @@ function echo(j: Joined): () => void {
   const grantV = el('dd', 'mono', '—')
   const returnV = el('dd', 'mono', '—')
   figs.append(el('dt', '', 'Floor grant'), grantV, el('dt', '', 'Echo return'), returnV)
-  const note = el('p', 'muted echo-note', 'Echo return is the time from releasing the button to the first packet of the returned audio.')
+  const note = el('p', 'muted echo-note', 'Echo return is the time from tapping stop to the first packet of the returned audio.')
   const err = el('p', 'error')
   err.hidden = true
   box.append(state, btn, sound, figs, note, hint, err)
@@ -115,7 +117,8 @@ function echo(j: Joined): () => void {
   let view: View = 'preparing'
   let ready = false
   let speaker: string | null = null
-  let holding = false
+  /** 토글이 켜져 있다 — 탭해 말하기를 켰고 아직 멈춤을 탭하지 않았다 */
+  let latched = false
   let watch = 0
   // 이번 판 — 누른 때 · 마지막 접근 시간 · 놓은 뒤 되울림을 기다리는 판
   let pressed = false
@@ -146,13 +149,15 @@ function echo(j: Joined): () => void {
     state.textContent = LABEL[view]
     state.dataset['view'] = view
     btn.dataset['view'] = view
-    btn.textContent = BUTTON[view]
+    // 말끝을 보내는 중(멈춤을 탭했는데 아직 has_permission) · 대기 중 차례가 옴(탭이 수락)
+    btn.textContent = view === 'talking' && !latched ? 'Finishing' : view === 'requesting' && s.acceptPending ? 'Tap to talk' : BUTTON[view]
+    btn.dataset['latched'] = String(latched)
     btn.disabled = !ready || view === 'echoing' || view === 'waiting'
-    btn.setAttribute('aria-pressed', String(view === 'talking'))
+    btn.setAttribute('aria-pressed', String(latched))
   }
   const fail = (text: string | null): void => { err.hidden = text === null; err.textContent = text ?? '' }
 
-  /** 손을 뗀 때부터 돌아온 소리의 첫 패킷까지 — 다시 누르면 그 판은 버린다 */
+  /** 멈춤을 탭한 때부터 돌아온 소리의 첫 패킷까지 — 다시 탭하면 그 판은 버린다 */
   const watchReturn = async (t0: number): Promise<void> => {
     const my = ++watch
     const t = slotAudio(j)
@@ -174,38 +179,41 @@ function echo(j: Joined): () => void {
     if (my === watch) returnV.textContent = '—'
   }
 
-  const down = (): void => {
+  const press = (): void => { ptt.press({ source: 'user' }).catch((e: unknown) => { if (e instanceof OxLensError) fail(`Couldn't start talking — ${e.name}`) }) }
+  /** 탭 — 토글이 꺼져 있으면 켜고(말하기 요청) 켜져 있으면 끈다(멈춤 · 요청 취소) */
+  const tap = (): void => {
     void client.media.startAudio().catch(() => undefined)
-    if (!ready || !botHere || view === 'echoing' || holding) return
-    // 말끝을 보내는 동안(손을 뗐는데 아직 has_permission) 다시 눌렀다 — SDK 가 말끝을 거두고 말을 잇는다(SDK:RULE-FLR-TALK-TAIL) · 같은 판이다
-    if (ptt.state.phase === 'has_permission') {
-      holding = true
-      ptt.press({ source: 'user' }).catch((e: unknown) => { if (e instanceof OxLensError) fail(`Couldn't start talking — ${e.name}`) })
-      return
-    }
-    holding = true
+    if (!ready || !botHere || view === 'echoing') return
+    const s = ptt.state
+    // 대기 중 차례가 왔다(승계 시한 중) — 이 탭이 수락이다(toggle 입력의 press = 입구 intent) · 같은 판이다
+    if (s.phase === 'queued' && s.acceptPending) { latched = true; press(); draw(); return }
+    if (latched) { stop(); return }
+    latched = true
+    // 말끝을 보내는 동안(멈춤을 탭했는데 아직 has_permission) 다시 탭했다 — SDK 가 말끝을 거두고 말을 잇는다(SDK:RULE-FLR-TALK-TAIL) · 같은 판이다
+    if (s.phase === 'has_permission') { press(); draw(); return }
     watch++
     pressed = true
     accessMs = null
     fail(null)
-    ptt.press({ source: 'user' }).catch((e: unknown) => { if (e instanceof OxLensError) fail(`Couldn't start talking — ${e.name}`) })
+    press()
+    draw()
   }
-  const up = (): void => {
-    if (!holding) return
-    holding = false
-    // 허가 전이면(아직 말을 못 했다) SDK 가 곧바로 놓는다. 쥔 채 뗐으면 SDK 가 말끝(pttTailMs)을 보낸 뒤 놓고 그때 release() 가 풀린다(SDK:RULE-FLR-TALK-TAIL)
+  const stop = (): void => {
+    latched = false
+    // 허가 전이면(아직 말을 못 했다) SDK 가 곧바로 놓는다(요청 취소). 허가를 쥐고 있으면 SDK 가 말끝(pttTailMs)을 보낸 뒤 놓고 그때 release() 가 풀린다(SDK:RULE-FLR-TALK-TAIL)
     const talked = ptt.state.phase === 'has_permission'
     const liftedAt = performance.now()
+    draw()
     void ptt.release().catch(() => undefined).then(() => {
-      // 말끝 중에 다시 눌렀다 — SDK 가 놓지 않고 말을 이었다(같은 판이 이어진다)
-      if (!talked || holding) return
+      // 말끝 중에 다시 탭했다 — SDK 가 놓지 않고 말을 이었다(같은 판이 이어진다)
+      if (!talked || latched) return
       if (pressed) {
         if (pending) clearTimeout(pending.expire)
         const expire = setTimeout(() => { if (pending?.expire === expire) pending = null }, TURN_GIVE_UP_MS)
         pending = { accessMs, expire }
         pressed = false
       }
-      // 「목소리가 돌아오기까지」는 손을 뗀 때부터 잰다 — 사람이 느끼는 시점(이어 보낸 시간이 들어간다)
+      // 「목소리가 돌아오기까지」는 멈춤을 탭한 때부터 잰다 — 사람이 느끼는 시점(이어 보낸 시간이 들어간다)
       void watchReturn(liftedAt)
     })
   }
@@ -214,13 +222,7 @@ function echo(j: Joined): () => void {
     t.addEventListener(name, fn as EventListener)
     offs.push(() => t.removeEventListener(name, fn as EventListener))
   }
-  on(btn, 'pointerdown', (e) => { e.preventDefault(); btn.setPointerCapture(e.pointerId); down() })
-  on(btn, 'pointerup', () => up())
-  on(btn, 'pointercancel', () => up())
-  on(btn, 'lostpointercapture', () => up())
-  on(btn, 'contextmenu', (e) => e.preventDefault())
-  on(btn, 'keydown', (e) => { if ((e.key === ' ' || e.key === 'Enter') && !e.repeat) { e.preventDefault(); down() } })
-  on(btn, 'keyup', (e) => { if (e.key === ' ' || e.key === 'Enter') { e.preventDefault(); up() } })
+  offs.push(bindTap(btn, tap))
   on(document, 'pointerdown', () => { void client.media.startAudio().catch(() => undefined) })
   on(camBtn, 'click', () => {
     if (camBusy) return
@@ -239,10 +241,10 @@ function echo(j: Joined): () => void {
   }))
   offs.push(client.diagnostics.on('talk', settle))
   offs.push(ptt.on('denied', () => fail("You can't talk right now. Press again in a moment.")))
-  // 봇이 명단에 서면 말하기를 켠다 · 봇이 빠지면(봇 유닛이 다시 붙는 사이) 다시 기다린다 — 누르던 중이면 놓는다
+  // 봇이 명단에 서면 말하기를 켠다 · 봇이 빠지면(봇 유닛이 다시 붙는 사이) 다시 기다린다 — 토글이 켜져 있으면 끄고 놓는다
   offs.push(room.on('participants', (list) => {
     const here = botIn(list)
-    if (botHere && !here && holding) { holding = false; void ptt.release().catch(() => undefined) }
+    if (botHere && !here && latched) { latched = false; void ptt.release().catch(() => undefined) }
     botHere = here
     draw()
   }))

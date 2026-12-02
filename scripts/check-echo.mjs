@@ -4,9 +4,9 @@
 //   npm run check:echo -- --app <URL> [--material tone|speech|both] [--lengths 1,3,8] [--speech-lengths 3,8] [--headed]
 //   npm run check:echo -- --camera           카메라를 켠 판 — 「카메라 켜기」로 simulcast 영상을 보내고 에코 봇이 되돌린 영상을 받는 채 같은 기준으로 잰다.
 //     더해서 소리 내는 audio 요소가 하나인지 · 돌아온 영상의 FPS 가 0 보다 큰지 본다
-//   npm run check:echo -- --camera --mobile  폰 꼴(384×693 · 터치 · DPR 2.8 · Android 자동 재생 정책)로 같은 판 — 사람처럼 버튼까지 내려 누르면 돌아온 영상 칸이 화면 위로 밀려난다.
+//   npm run check:echo -- --camera --mobile  폰 꼴(384×693 · 터치 · DPR 2.8 · Android 자동 재생 정책)로 같은 판 — 사람처럼 페이지 끝까지 내리면(버튼은 화면 아래에 떠 있다) 돌아온 영상 칸이 화면 위로 밀려난다.
 //     그 상태에서 돌아온 영상이 계속 오는지(받은 프레임 수가 판 내내 는다) 본다 — 받는 쪽이 「안 보임」으로 멈춤을 내면 빨강(202612/20261201a 영상 멈춤)
-// 방법: 크로뮴 가짜 마이크에 재료를 넣고 에코 방에서 N 초 누르고 말한 뒤 놓는다. 재료 둘(재료마다 브라우저를 따로 띄운다 — 가짜 마이크 파일은 띄울 때 정해진다):
+// 방법: 크로뮴 가짜 마이크에 재료를 넣고 에코 방에서 버튼을 탭해 N 초 말하고 다시 탭해 멈춘다. 재료 둘(재료마다 브라우저를 따로 띄운다 — 가짜 마이크 파일은 띄울 때 정해진다):
 //   · tone   — 연속 음(440Hz). 쉼이 없어 DTX 를 타지 않는다 — 길이 · 끝 잘림을 가장 곧게 본다
 //   · speech — 쉼이 든 말소리(맥이면 say 로 지은 한국어 말 · 아니면 음절 꼴 음 묶음). 무전 프로필은 DTX(usedtx=1)라 쉼마다 RTP 시각이 뛴다 — 실제 말과 같은 길을 탄다
 //   페이지의 송신 · 수신 오디오에 인코딩 프레임 통과 변환(RTCRtpScriptTransform — 프레임을 그대로 넘기고 RTP 시각 · 번호 · 크기만 읽는다)을 걸어
@@ -17,7 +17,7 @@
 //   · 쉼(DTX) — seq 는 이어지는데 RTP 시각만 > 40ms 뛴 곳은 쉼이다. 받은 쪽 쉼은 보낸 쪽 쉼과 하나씩 맞아야 한다(수 같음 · 쉼마다 차 ≤ 20ms · 봇 상한 1s)
 //   · 재료 — tone 은 보낸 쪽에 쉼이 없어야 한다(있으면 재료가 틀렸다)
 //   · 끝맺음 — 되울림 끝에 봇이 붙인 Opus 무음 프레임 다섯과 맨 끝 DTX 표지 하나(듣는 쪽 끝 메움이 무음 · 편안한 잡음이 되게)가 다 왔을 것(길이 견줌에서는 뺀다)
-//   · 손을 떼면 SDK 가 말끝(pttTailMs 300ms)을 보낸 뒤 놓으므로(SDK:RULE-FLR-TALK-TAIL) 보낸 쪽 창은 실제 놓은 때까지
+//   · 멈춤을 탭하면 SDK 가 말끝(pttTailMs 300ms)을 보낸 뒤 놓으므로(SDK:RULE-FLR-TALK-TAIL) 보낸 쪽 창은 실제 놓은 때까지
 //   · 콘솔 오류 0
 import { execFileSync } from 'node:child_process'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
@@ -253,7 +253,9 @@ for (const run of runs) {
       await page.waitForFunction(() => { const v = document.querySelector('.vecho-side.back video'); return !!v && v.videoWidth > 0 }, null, { timeout: 40_000, polling: 200 })
       console.log(`  카메라 켬 — 돌아온 영상 ${await page.evaluate(() => { const v = document.querySelector('.vecho-side.back video'); return `${v.videoWidth}×${v.videoHeight}` })}`)
     }
-    // 돌아온 영상 프레임 수 — 판 앞뒤로 견준다(말하려고 버튼까지 내려가면 영상 칸은 화면 밖이 된다 · 그래도 계속 와야 한다)
+    // 돌아온 영상 프레임 수 — 판 앞뒤로 견준다(폰 꼴은 페이지 끝까지 내려 영상 칸을 화면 밖으로 보낸다 · 그래도 계속 와야 한다)
+    // 버튼은 화면 아래에 떠 있어 초점을 줘도 페이지가 내려가지 않는다 — 사람이 내리는 것을 따로 한다
+    if (MOBILE) await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight))
     const backFrames = () => page.evaluate(() => { const v = document.querySelector('.vecho-side.back video'); return { n: v?.getVideoPlaybackQuality?.().totalVideoFrames ?? 0, src: !!v?.srcObject, top: Math.round(v?.getBoundingClientRect().top ?? 0) } })
     const framesBefore = CAMERA ? await backFrames() : null
 
@@ -261,12 +263,13 @@ for (const run of runs) {
     for (const sec of run.lengths) {
       await page.focus('.ptt-big')
       const pressAt = await now()
-      await page.keyboard.down('Space')
+      // 버튼은 토글이다 — Space 한 번(브라우저가 click 으로 낸다)이 말하기 시작 · 한 번 더가 멈춤
+      await page.keyboard.press('Space')
       await state('Talking')
       await page.waitForTimeout(sec * 1000)
       const liftAt = await now()
-      await page.keyboard.up('Space')
-      // SDK 가 손을 뗀 뒤 말끝을 보내고 놓는다(SDK:RULE-FLR-TALK-TAIL) — 실제 놓은 때는 「말하는 중」이 끝난 때
+      await page.keyboard.press('Space')
+      // SDK 가 멈춤 탭 뒤 말끝을 보내고 놓는다(SDK:RULE-FLR-TALK-TAIL) — 실제 놓은 때는 「말하는 중」이 끝난 때
       await page.waitForFunction(() => document.querySelector('.echo-state')?.textContent !== 'Talking', null, { timeout: 5000, polling: 10 })
       const releaseAt = await now()
       // 말소리 재료는 손을 뗀 때가 쉼 한가운데면 보낸 것이 없을 수 있다 — 되울림이 없으면 그 판은 건너뛴다

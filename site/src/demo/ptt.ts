@@ -3,27 +3,29 @@
 // · 마이크는 하나다 — ptt.enable() 이 반이중으로 발행한 LocalTrack 을 LocalTrack.setDuplex('full'|'half') 로 바꾼다. 다시 발행 · 재협상 없이 트랙 설정 요청 하나(SDK:RULE-PUB-DUPLEX-SWITCH).
 //   full 이면 상대에게 내 개인 소리 트랙이 살아나고(active) 발언권 없이 들린다. half 로 돌아가면 그 트랙이 잠들고 소리는 다시 발언권을 따른다.
 // · 영상은 전이중 카메라 하나(client.media.enableCamera · 단일 레이어) — 켜면 상대 격자에 칸이 생기고 끄면(stop) 사라진다. 영상무전(반이중 영상)은 넣지 않는다(20260624 보류).
-// · 손을 떼면 SDK 가 말끝(pttTailMs 300ms)을 보낸 뒤 놓는다(SDK:RULE-FLR-TALK-TAIL) — 그동안 발언권은 has_permission 그대로 · 다시 누르면 말을 잇는다.
+// · 무전 버튼은 탭으로 켜고 끈다(토글 — 한 번 탭하면 말하기 요청 · 다시 탭하면 멈춤). 화면 아래에 떠 있어 스크롤해도 누를 수 있다(20261203 부장님 지시).
+// · 멈춤을 탭하면 SDK 가 말끝(pttTailMs 300ms)을 보낸 뒤 놓는다(SDK:RULE-FLR-TALK-TAIL) — 그동안 발언권은 has_permission 그대로 · 그 사이 다시 탭하면 말을 잇는다.
 // · 늦은 호 진입(계기판 · 3GPP TS 22.179 KPI 4a) — 다른 사람이 말하는 중에 들어왔으면, 방 입장 요청(joinAt)부터 그 말의 첫 패킷이 이 브라우저에 닿을 때까지.
 // 값은 SDK 공개 표면만 쓴다(room.ptt · client.media · LocalTrack · RemoteTrack).
 import { OxLensError, type LocalTrack, type PttState, type RemoteTrack } from '@oxlens/sdk'
 import { el } from '../chrome'
 import { postRaw } from '../diag/probe'
-import { bindHold } from './hold'
+import { bindTap } from './tap'
 import { mountDemo, Notice, type Joined } from './shell'
 import { CameraSwitch } from './camswitch'
 import { Tiles } from './tiles'
 
 // 화면은 SDK 발언권 상태(PttState)를 그대로 보인다(상태를 숨기거나 앞질러 칠하지 않는다). 앱이 따로 든 사실은 둘뿐이고 따로 적는다:
-//   · 말끝(손을 뗐는데 SDK 가 아직 has_permission — 말끝을 보내는 중) — 손을 뗀 것은 앱이 안다(holding) → 「말하는 중 · 마무리」
-//   · 손가락이 버튼을 누르고 있는가(holding) — 버튼 테두리(data-held)로만 보인다. SDK 상태 글자를 바꾸지 않는다
-// 길마다(20261129 부장님 「버튼이랑 듣는중 상태가 안맞네」 진단):
-//   · 놓는 중(pending_release · 서버 확인까지 T100 500ms × 재전송)에 누르면 SDK 는 그 누름을 버린다(FLR.C.any.press_drop — 규격).
-//     전에는 이 상태를 「듣는 중」으로 칠하고 누름도 사라져, 손을 누른 채 「듣는 중」이 되었다 → 「놓는 중 · 이어서 요청」으로 보이고, 쉬는 상태로 돌아오면 손이 아직 눌려 있을 때 누름을 넣는다
-//   · 거절 · 회수 · 무응답 · 준비 실패로 끝났는데 손이 아직 눌려 있으면 → 「손을 떼고 다시 누르세요」(SDK 는 다시 요청하지 않는다)
+//   · 토글이 켜져 있는가(latched — 탭해 말하기를 켰고 아직 멈춤을 탭하지 않았다) — 버튼 테두리(data-latched)로만 보인다. SDK 상태 글자를 바꾸지 않는다
+//   · 말끝(멈춤을 탭했는데 SDK 가 아직 has_permission — 말끝을 보내는 중) — 멈춤을 탭한 것은 앱이 안다(!latched) → 「말하는 중 · 마무리」
+// 길마다(20261129 부장님 「버튼이랑 듣는중 상태가 안맞네」 진단 · 20261203 토글로 바꿈):
+//   · 놓는 중(pending_release · 서버 확인까지 T100 500ms × 재전송)에 탭하면 SDK 는 그 누름을 버린다(FLR.C.any.press_drop — 규격).
+//     그래서 「놓는 중 · 이어서 요청」으로 보이고, 쉬는 상태로 돌아왔을 때 토글이 아직 켜져 있으면 누름을 넣는다(그 전에 다시 탭하면 넣지 않는다)
+//   · 거절 · 회수 · 무응답 · 승계 시한 만료 · 준비 실패로 끝났는데 토글이 아직 켜져 있으면 → 「다시 탭하세요」(SDK 는 다시 요청하지 않는다) · 다음 탭은 새 요청이다
 //   · 듣는 쪽 — 발언권은 늘 no_permission 이라 SDK 상태만 보면 남이 말해도 그대로다(20261129 부장님 「듣는쪽은 계속 상태가 동일함」).
-//     그래서 SDK speaker 사건(방의 지금 화자)을 함께 본다: 남이 말하는 중 = 「듣는 중 · 이름」 · 버튼 「누르면 대기」(누르면 서버가 대기열에 넣는다) · 아무도 안 말함 = 「말할 수 있음」
-//   · 대기 중에 손을 뗌 → SDK release(대기 철회) · 대기 중 차례가 오면 hold 입력이라 SDK 가 스스로 잇는다(intentOwed)
+//     그래서 SDK speaker 사건(방의 지금 화자)을 함께 본다: 남이 말하는 중 = 「듣는 중 · 이름」 · 버튼 「탭하면 대기」(서버가 대기열에 넣는다) · 아무도 안 말함 = 「말할 수 있음」
+//   · 요청 중 · 대기 중에 탭 → SDK release(요청 취소 · 대기 철회). 대기 중 차례가 오면(acceptPending · 승계 시한) toggle 입력이라 SDK 는 스스로 잇지 않는다 —
+//     그때의 탭이 수락이다(press → 입구 intent · SDK:IMPL-FLR-BUTTON `ptt.input`). 탭하지 않으면 승계 시한 만료로 끝난다
 type View = 'preparing' | 'idle' | 'listening' | 'requesting' | 'queued' | 'talking' | 'finishing' | 'releasing' | 'stopped' | 'full' | 'switching' | 'blocked'
 
 const LABEL: Record<View, string> = {
@@ -35,7 +37,7 @@ const LABEL: Record<View, string> = {
   talking: 'Talking',
   finishing: 'Talking · finishing',
   releasing: 'Releasing',
-  stopped: "Can't talk · release and press again",
+  stopped: "Can't talk · tap to try again",
   full: 'In a call · full duplex',
   switching: 'Switching',
   blocked: 'Microphone unavailable',
@@ -43,26 +45,26 @@ const LABEL: Record<View, string> = {
 
 const BUTTON: Record<View, string> = {
   preparing: 'Preparing',
-  idle: 'Hold to talk',
-  listening: 'Hold to queue',
-  requesting: 'Requesting',
-  queued: 'Queued',
-  talking: 'Talking',
+  idle: 'Tap to talk',
+  listening: 'Tap to queue',
+  requesting: 'Tap to cancel',
+  queued: 'Tap to cancel',
+  talking: 'Tap to stop',
   finishing: 'Finishing',
   releasing: 'Releasing',
-  stopped: 'Release the button',
+  stopped: 'Tap to talk',
   full: 'Talk freely',
   switching: 'Switching',
   blocked: 'Mic off',
 }
 
-/** 끝난 이유 → 손이 아직 눌려 있을 때의 문구 */
+/** 끝난 이유 → 토글이 아직 켜져 있을 때의 문구 */
 const STOPPED: Partial<Record<NonNullable<PttState['lastEnd']>, string>> = {
-  denied: 'Denied · release and press again',
-  revoked: 'Revoked · release and press again',
-  no_response: 'No response · release and press again',
-  t132_expired: 'Your turn expired · release and press again',
-  arm_failed: 'Microphone failed · release and press again',
+  denied: 'Denied · tap to try again',
+  revoked: 'Revoked · tap to talk again',
+  no_response: 'No response · tap to try again',
+  t132_expired: 'Your turn expired · tap to queue again',
+  arm_failed: 'Microphone failed · tap to try again',
 }
 
 const LATE_POLL_MS = 20
@@ -109,7 +111,8 @@ function seg(label: string, sub: string): HTMLButtonElement {
 function ptt(j: Joined): () => void {
   const { client, room, userId, slot, dash } = j
   const floor = room.ptt
-  floor.input = 'hold'
+  // 탭으로 켜고 끈다 — 대기 중 차례가 오면 탭이 수락이다(SDK:IMPL-FLR-BUTTON)
+  floor.input = 'toggle'
 
   const box = el('section', 'radio')
   const now = el('p', 'radio-now')
@@ -124,7 +127,7 @@ function ptt(j: Joined): () => void {
   const modes = el('div', 'segs')
   modes.setAttribute('role', 'group')
   modes.setAttribute('aria-label', 'Talk mode')
-  const halfBtn = seg('half duplex', 'Talk while holding the button')
+  const halfBtn = seg('half duplex', 'Tap to talk, tap again to stop')
   const fullBtn = seg('full duplex', 'Talk freely, like a phone call')
   modes.append(halfBtn, fullBtn)
 
@@ -153,13 +156,14 @@ function ptt(j: Joined): () => void {
   let ready = false
   let blocked = false
   let switching = false
-  let holding = false
+  /** 토글이 켜져 있다 — 탭해 말하기를 켰고 아직 멈춤을 탭하지 않았다 */
+  let latched = false
   let speaker: string | null = null
   let mic: LocalTrack | null = null
   let cam: LocalTrack | null = null
   let camBusy = false
   const offs: (() => void)[] = []
-  /** 놓는 중에 눌렀다 — SDK 가 쉬는 상태로 돌아오면 누름을 넣는다 */
+  /** 놓는 중에 탭했다 — SDK 가 쉬는 상태로 돌아오면 누름을 넣는다 */
   let wantPress = false
   /** press 를 불렀고 SDK 상태가 아직 움직이지 않았다(press 는 비동기 — 그 틈을 「듣는 중」으로 칠하지 않는다) */
   let pressPending = false
@@ -183,13 +187,13 @@ function ptt(j: Joined): () => void {
     if (switching) return 'switching'
     if (mic.duplex === 'full') return 'full'
     const s = floor.state
-    if (s.phase === 'has_permission') return holding ? 'talking' : 'finishing'
+    if (s.phase === 'has_permission') return latched ? 'talking' : 'finishing'
     if (s.phase === 'queued') return 'queued'
     if (s.arming || s.phase === 'pending_request') return 'requesting'
-    // 놓는 중에 눌렀고 아직 누름을 넣기 전(SDK 가 쉬는 상태로 막 돌아온 같은 처리 안 포함)
-    if (s.phase === 'pending_release' || (holding && wantPress)) return 'releasing'
-    if (holding && pressPending) return 'requesting'
-    if (holding && !wantPress && s.lastEnd !== undefined && STOPPED[s.lastEnd]) return 'stopped'
+    // 놓는 중에 탭했고 아직 누름을 넣기 전(SDK 가 쉬는 상태로 막 돌아온 같은 처리 안 포함)
+    if (s.phase === 'pending_release' || (latched && wantPress)) return 'releasing'
+    if (latched && pressPending) return 'requesting'
+    if (latched && !wantPress && s.lastEnd !== undefined && STOPPED[s.lastEnd]) return 'stopped'
     if (speaker !== null && speaker !== userId) return 'listening'
     return 'idle'
   }
@@ -198,7 +202,7 @@ function ptt(j: Joined): () => void {
     const v = view()
     const s: PttState = floor.state
     let label = LABEL[v]
-    if (v === 'queued') label = s.acceptPending ? "It's your turn · press again" : `Queued${s.queue ? ` · #${s.queue.position}` : ''}`
+    if (v === 'queued') label = s.acceptPending ? "It's your turn · tap to talk" : `Queued${s.queue ? ` · #${s.queue.position}` : ''}`
     if (v === 'full' && mic?.muted) label = 'Mic off · full duplex'
     if (v === 'releasing' && wantPress) label = 'Releasing · will request again'
     if (v === 'listening' && speaker) label = `Listening · ${speaker}`
@@ -206,11 +210,11 @@ function ptt(j: Joined): () => void {
     state.textContent = label
     state.dataset['view'] = v
     btn.dataset['view'] = v
-    btn.dataset['held'] = String(holding)
+    btn.dataset['latched'] = String(latched)
     if (label !== lastLabel) { lastLabel = label; ui.note({ ev: 'view', view: v, label }) }
-    btn.textContent = BUTTON[v]
+    btn.textContent = v === 'queued' && s.acceptPending ? 'Tap to talk' : BUTTON[v]
     btn.disabled = v === 'preparing' || v === 'blocked' || v === 'full' || v === 'switching'
-    btn.setAttribute('aria-pressed', String(v === 'talking'))
+    btn.setAttribute('aria-pressed', String(latched))
     nowName.textContent = speaker === null ? 'nobody' : speaker === userId ? `${speaker} (you)` : speaker
     now.dataset['on'] = String(speaker !== null)
     const d = mic?.duplex ?? 'half'
@@ -237,34 +241,44 @@ function ptt(j: Joined): () => void {
     pressPending = true
     floor.press({ source: 'user' }).catch((e: unknown) => { pressPending = false; draw(); if (e instanceof OxLensError) fail(`Couldn't start talking — ${e.name}`) })
   }
-  const down = (): void => {
+  /** 탭 — 토글이 꺼져 있으면 켜고(말하기 요청) 켜져 있으면 끈다(멈춤 · 요청 취소 · 대기 철회) */
+  const tap = (): void => {
     void client.media.startAudio().catch(() => undefined)
     const v = view()
-    // 말끝을 보내는 동안 다시 눌렀다 — SDK 가 말끝을 거두고 말을 잇는다(SDK:RULE-FLR-TALK-TAIL)
-    if (v === 'finishing' && !holding) {
-      holding = true
-      ui.note({ ev: 'down', act: 'resume-tail' })
+    // 말끝을 보내는 동안 다시 탭했다 — SDK 가 말끝을 거두고 말을 잇는다(SDK:RULE-FLR-TALK-TAIL)
+    if (v === 'finishing' && !latched) {
+      latched = true
+      ui.note({ ev: 'tap', act: 'press', why: 'resume-tail' })
       floor.press({ source: 'user' }).catch((e: unknown) => { if (e instanceof OxLensError) fail(`Couldn't start talking — ${e.name}`) })
       draw()
       return
     }
-    if (holding || (v !== 'idle' && v !== 'listening' && v !== 'queued' && v !== 'requesting' && v !== 'releasing')) { ui.note({ ev: 'down', act: 'ignored', view: v, holding }); return }
-    holding = true
+    // 대기 중 차례가 왔다(승계 시한 중) — 이 탭이 수락이다(toggle 입력의 press = 입구 intent)
+    if (v === 'queued' && floor.state.acceptPending) {
+      latched = true
+      ui.note({ ev: 'tap', act: 'press', why: 'accept' })
+      press()
+      draw()
+      return
+    }
+    if (latched && v !== 'stopped') { stop(); return }
+    if (v !== 'idle' && v !== 'listening' && v !== 'releasing' && v !== 'stopped') { ui.note({ ev: 'tap', act: 'ignored', view: v, latched }); return }
+    // 거절 · 회수 등으로 끝난 뒤의 탭 — 새 요청이다
+    latched = true
     fail(null)
     // 놓는 중에는 SDK 가 누름을 버린다(규격 press_drop) — 쉬는 상태로 돌아오면 넣는다(floor state 에서)
-    if (v === 'releasing') { wantPress = true; ui.note({ ev: 'down', act: 'wait-release' }); draw(); return }
-    ui.note({ ev: 'down', act: 'press' })
+    if (v === 'releasing') { wantPress = true; ui.note({ ev: 'tap', act: 'press', why: 'wait-release' }); draw(); return }
+    ui.note({ ev: 'tap', act: 'press', ...(v === 'stopped' ? { why: 'again' } : {}) })
     press()
     draw()
   }
-  const up = (): void => {
-    if (!holding) { ui.note({ ev: 'up', act: 'ignored' }); return }
-    holding = false
+  const stop = (): void => {
+    latched = false
     pressPending = false
     // 아직 넣지 않은 누름 — 버린다
-    if (wantPress) { wantPress = false; ui.note({ ev: 'up', act: 'drop-pending' }); draw(); return }
-    // 허가 전이면 SDK 가 곧바로 놓고, 쥔 채 뗐으면 말끝을 보낸 뒤 놓는다(그동안 「말하는 중 · 마무리」)
-    ui.note({ ev: 'up', act: floor.state.phase === 'has_permission' ? 'tail' : 'release', phase: floor.state.phase })
+    if (wantPress) { wantPress = false; ui.note({ ev: 'tap', act: 'release', why: 'drop-pending' }); draw(); return }
+    // 허가 전이면 SDK 가 곧바로 놓고(요청 취소 · 대기 철회), 허가를 쥐고 있으면 말끝을 보낸 뒤 놓는다(그동안 「말하는 중 · 마무리」)
+    ui.note({ ev: 'tap', act: 'release', why: floor.state.phase === 'has_permission' ? 'tail' : 'cancel', phase: floor.state.phase })
     void floor.release().catch(() => undefined)
     draw()
   }
@@ -275,7 +289,7 @@ function ptt(j: Joined): () => void {
     fail(null)
     draw()
     wantPress = false
-    if (holding || floor.state.phase === 'has_permission') { holding = false; await floor.release().catch(() => undefined) }
+    if (latched || floor.state.phase === 'has_permission') { latched = false; await floor.release().catch(() => undefined) }
     try {
       await mic.setDuplex(d)
     } catch (e) {
@@ -322,9 +336,9 @@ function ptt(j: Joined): () => void {
     }
   }
 
-  offs.push(bindHold(btn, down, up))
-  // 진단 — 버튼 원 사건(터치 취소 · 포인터 놓침 · 길게 누름 메뉴로 뗌이 빠지는지 본다)
-  for (const name of ['pointerdown', 'pointerup', 'pointercancel', 'lostpointercapture', 'contextmenu', 'keydown', 'keyup'] as const) {
+  offs.push(bindTap(btn, tap))
+  // 진단 — 버튼 원 사건(터치 취소 · 길게 누름 메뉴로 탭이 빠지는지 본다)
+  for (const name of ['pointerdown', 'pointerup', 'pointercancel', 'click', 'contextmenu', 'keydown', 'keyup'] as const) {
     const fn = (e: Event): void => { ui.note({ ev: `dom.${name}`, ...(e instanceof PointerEvent ? { pointer: e.pointerType, id: e.pointerId } : {}), ...(e instanceof KeyboardEvent ? { key: e.key, repeat: e.repeat } : {}), disabled: btn.disabled }) }
     btn.addEventListener(name, fn, { capture: true })
     offs.push(() => btn.removeEventListener(name, fn, { capture: true }))
@@ -339,10 +353,10 @@ function ptt(j: Joined): () => void {
   offs.push(() => document.removeEventListener('pointerdown', wake))
 
   offs.push(floor.on('state', (s) => {
-    ui.note({ ev: 'state', phase: s.phase, arming: s.arming, ...(s.armingStage ? { stage: s.armingStage } : {}), ...(s.lastEnd ? { lastEnd: s.lastEnd } : {}), ...(s.queue ? { queue: s.queue.position } : {}), ...(s.acceptPending ? { acceptPending: true } : {}), mic: s.mic, holding, wantPress })
+    ui.note({ ev: 'state', phase: s.phase, arming: s.arming, ...(s.armingStage ? { stage: s.armingStage } : {}), ...(s.lastEnd ? { lastEnd: s.lastEnd } : {}), ...(s.queue ? { queue: s.queue.position } : {}), ...(s.acceptPending ? { acceptPending: true } : {}), mic: s.mic, latched, wantPress })
     if (s.arming || (s.phase !== 'no_permission' && s.phase !== 'off')) pressPending = false
-    // 놓는 중에 눌렀던 누름 — SDK 가 쉬는 상태로 돌아왔고 손이 아직 눌려 있으면 넣는다
-    if (wantPress && holding && (s.phase === 'no_permission' || s.phase === 'off') && !s.arming) { wantPress = false; ui.note({ ev: 'press', act: 'after-release' }); press() }
+    // 놓는 중에 탭했던 누름 — SDK 가 쉬는 상태로 돌아왔고 토글이 아직 켜져 있으면 넣는다
+    if (wantPress && latched && (s.phase === 'no_permission' || s.phase === 'off') && !s.arming) { wantPress = false; ui.note({ ev: 'press', act: 'after-release' }); press() }
     draw()
   }))
   offs.push(floor.on('speaker', (e) => {
@@ -351,9 +365,9 @@ function ptt(j: Joined): () => void {
     if (e.userId !== null && e.userId !== userId && lateSpeakerAt === null) lateSpeakerAt = performance.now()
     draw()
   }))
-  offs.push(floor.on('denied', () => fail("You can't talk right now. Press again when the other person has finished.")))
-  // 회수 — 손이 아직 눌려 있으면 holding 은 그대로 둔다(뗄 때까지 「손을 떼고 다시 누르세요」 · 뗌은 SDK 가 쉬는 상태라 아무 일도 안 한다)
-  offs.push(floor.on('revoked', () => fail('Your floor was revoked. Press again.')))
+  offs.push(floor.on('denied', () => fail("You can't talk right now. Tap again when the other person has finished.")))
+  // 회수 — 토글이 켜져 있으면 latched 는 그대로 둔다(다음 탭까지 「다시 탭하세요」 · 다음 탭은 새 요청)
+  offs.push(floor.on('revoked', () => fail('Your floor was revoked. Tap to talk again.')))
   offs.push(floor.on('granted', () => fail(null)))
   offs.push(client.on('audioPlayback', (ok) => { sound.hidden = ok }))
   offs.push(dash.onGrant((g) => { grant.hidden = false; grant.textContent = `Floor grant ${g.ms.toFixed(0)} ms${g.queued ? ' (includes queue wait)' : ''}` }))
