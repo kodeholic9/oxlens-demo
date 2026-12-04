@@ -2,7 +2,7 @@
 // 데모 페이지 공통 틀 — 들어가기(토큰 · 방) · 방 입장 · 나가기 · 성능 계기판. 데모마다의 기능은 이 틀 위에 얹는다.
 // 토큰은 앱 서버(POST /token)가 발급하고 방 id 도 앱 서버가 짓는다 — 페이지는 API 비밀을 모른다(연:RULE-TRN-HTTP-AUTH-TWO).
 import { createClient, OxLensError, type ClientOptions, type OxLensClient, type Participant, type Room, type SessionState } from '@oxlens/sdk'
-import { DEMOS, type Demo, type DemoId } from '../catalog'
+import { DEMOS, SHELVED, type Demo, type DemoId } from '../catalog'
 import { el, mountChrome } from '../chrome'
 import { Dash, type DashKind } from '../dash/dash'
 import { startDeviceDiag } from '../diag/devices'
@@ -37,6 +37,8 @@ export interface Ticket {
   readonly diag?: boolean
   /** 쿵쿵따 심판 표(앱 서버가 방 · 사용자에 묶어 낸 HMAC) — 심판 SSE · 명령에 싣는다(server/server.mjs kktTicket) */
   readonly kkt?: { readonly ticket: string }
+  /** AI 대화 서비스 표(앱 서버가 방 · 사용자에 묶어 낸 HMAC) — 대화 서비스 SSE 에 싣는다(server/server.mjs talkTicket) */
+  readonly talk?: { readonly ticket: string }
 }
 
 /** 들어간 방 위에 데모마다의 기능을 얹는 재료 — 돌려준 함수는 나갈 때 부른다 */
@@ -118,6 +120,7 @@ async function ticket(demo: DemoId, userId: string, code: string | null, refresh
     token: String(b['token']), base: String(b['base']), roomId: String(b['roomId']), code: String(b['code']),
     ...(b['chat'] === true ? { chat: true } : {}), ...(b['diag'] === true ? { diag: true } : {}),
     ...(typeof (b['kkt'] as { ticket?: unknown } | undefined)?.ticket === 'string' ? { kkt: { ticket: (b['kkt'] as { ticket: string }).ticket } } : {}),
+    ...(typeof (b['talk'] as { ticket?: unknown } | undefined)?.ticket === 'string' ? { talk: { ticket: (b['talk'] as { ticket: string }).ticket } } : {}),
   }
 }
 
@@ -129,7 +132,7 @@ function describe(e: unknown): string {
 
 export function mountDemo(id: DemoId, hooks: DemoHooks): void {
   mountChrome()
-  const demo = DEMOS.find((d) => d.id === id) as Demo
+  const demo = [...DEMOS, ...SHELVED].find((d) => d.id === id) as Demo
   document.title = `${demo.title} · OxLENS demo`
   const main = document.getElementById('demo') ?? document.body
 

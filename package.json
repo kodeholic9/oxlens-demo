@@ -16,7 +16,8 @@
     "check:echo": "node scripts/check-echo.mjs",
     "check:tiles": "node scripts/check-tiles.mjs",
     "diag:video": "node scripts/diag-video.mjs",
-    "check:kkt": "node scripts/check-kkt.mjs"
+    "check:kkt": "node scripts/check-kkt.mjs",
+    "check:talk": "node scripts/check-talk.mjs"
   },
   "dependencies": {
     "@oxlens/sdk": "file:../oxlens-sdk-web",

@@ -1,13 +1,15 @@
 // author: kodeholic (powered by Claude)
 // 맥에서 데모 한 벌을 한 번에 띄우고 내린다 — hub(+ sfud · 봇 유닛 oxbotd) · 앱 서버. 의존성 없음.
 // 에코 데모의 봇은 hub 감독자가 띄우는 봇 유닛 oxbotd 다(봇 방 `bot:"echo"` — 연:RULE-ROOM-BOT-ROOM).
-//   node scripts/local.mjs up [--https] [--no-build]   띄운다(앞에 붙어 있다 · Ctrl+C 로 모두 내린다)
+//   node scripts/local.mjs up [--https] [--no-build] [--kkt]   띄운다(앞에 붙어 있다 · Ctrl+C 로 모두 내린다)
 //   node scripts/local.mjs down                         다른 창에서 띄운 것까지 내린다(.local/pids.json)
 // hub · sfud · oxbotd 는 형제 저장소 oxlens-sfu 의 바이너리를 쓴다(짓지 않는다 — 그 target 은 다른 작업과 같이 쓴다).
 // 포트는 2층 시험(oxe2epy · hub 1974~1976)과 겹치지 않게 1984 판을 기본으로 둔다. 설정 파일 · 로그는 .local/ 에 둔다(git 밖) · 직전 실행 로그는 *.prev.out.
 // 채팅(화상회의): hub 의 채팅 저장소를 .local/data/chat.db(sqlite)로 켜고, 공간은 앱 서버가 서버의 개발 · 시험 도구 chat_seed 로 만든다
 // (공간 관리 입구가 아직 없다 — server/server.mjs 머리). chat_seed 가 없으면 채팅 없이 띄운다.
-// 쿵쿵따(context 202612/20261204a K16): 심판(kkt/referee · kkt/.venv) 과 AI 서비스(kkt/ai · oxlens-labs/aidemo/.venv)도 띄운다.
+// AI 대화(context 202612/20261205a): aidemo venv · 브리지 · llama.cpp llama-server · Qwen3.5-4B 가 다 있으면 LLM 서버(aidemo llm.sh)와 대화 서비스(talk/agent)를 띄운다.
+//   브리지(oxbridge-ai)는 대화 서비스가 방마다 띄운다. 하나라도 없으면 AI 대화 없이 띄운다(그 데모는 503).
+// 쿵쿵따(context 202612/20261204a K16 · 20261205 보류): `--kkt` 일 때만 심판(kkt/referee · kkt/.venv) 과 AI 서비스(kkt/ai · oxlens-labs/aidemo/.venv)도 띄운다.
 //   심판은 HOOK 입구(zenoh · mTLS)로 붙는 3rd 계정 ox_k_kkt 다 — 시스템 파일에 그 계정 · [hook] 입구를 넣고 시험 PKI 를 .local/pki 에 openssl 로 짓는다.
 //   브리지(oxbridge-ai)는 심판이 방마다 띄운다. kkt/.venv 가 없으면 쿵쿵따 없이 띄운다 · aidemo venv 나 브리지가 없으면 심판만(받아쓰기 · AI 없음).
 import { spawn, spawnSync } from 'node:child_process'
@@ -29,8 +31,13 @@ const KKT_PY = join(KKT_DIR, '.venv', 'bin', 'python')
 const AIDEMO = resolve(process.env.OXLENS_AIDEMO_DIR ?? join(ROOT, '..', 'oxlens-labs', 'aidemo'))
 const AIDEMO_PY = join(AIDEMO, '.venv', 'bin', 'python')
 const BRIDGE = resolve(process.env.OXLENS_BRIDGE ?? join(ROOT, '..', 'oxlens-sdk-peer', 'target', 'debug', 'oxbridge-ai'))
-const KKT = existsSync(KKT_PY)
+const KKT = process.argv.includes('--kkt') && existsSync(KKT_PY)
 const KKT_AI = KKT && existsSync(AIDEMO_PY) && existsSync(BRIDGE)
+const TALK_DIR = join(ROOT, 'talk')
+const LLAMA = join(process.env.AIDEMO_HOME ?? join(process.env.HOME ?? '', '.local', 'share', 'oxlens-aidemo'), 'llama.cpp', 'build', 'bin', 'llama-server')
+const LLM_MODEL = join(process.env.HF_HOME ?? join(process.env.HOME ?? '', '.cache', 'huggingface'), 'hub', 'models--unsloth--Qwen3.5-4B-GGUF')
+const TALK_MISSING = [[AIDEMO_PY, 'aidemo venv'], [BRIDGE, '브리지 oxbridge-ai'], [LLAMA, 'llama-server'], [LLM_MODEL, 'Qwen3.5-4B GGUF']].filter(([f]) => !existsSync(f)).map(([, n]) => n)
+const TALK = TALK_MISSING.length === 0
 const PKI = join(LOCAL, 'pki')
 const BUS_NS = 'oxdemolocal'
 const KKT_ACCOUNT = 'ox_k_kkt'
@@ -47,6 +54,9 @@ const PORT = {
   hook: env('LOCAL_HOOK_PORT', 7591),
   referee: env('LOCAL_KKT_PORT', 5591),
   kktAi: env('LOCAL_KKT_AI_PORT', 8766),
+  llm: env('LOCAL_LLM_PORT', 8092),
+  talk: env('LOCAL_TALK_PORT', 5592),
+  talkWs: env('LOCAL_TALK_WS_PORT', 8767),
 }
 
 const [cmd = 'up', ...rest] = process.argv.slice(2)
@@ -223,7 +233,7 @@ async function up() {
 
   mkdirSync(join(LOCAL, 'log'), { recursive: true })
   // 앞 실행의 로그는 .prev 로 하나 남긴다 — 다시 띄워도 직전 판(예: 부장님 확인 판)의 근거가 지워지지 않게
-  for (const name of ['hub', 'app', 'kkt-referee', 'kkt-ai']) {
+  for (const name of ['hub', 'app', 'kkt-referee', 'kkt-ai', 'llm', 'talk']) {
     const f = join(LOCAL, 'log', `${name}.out`)
     if (existsSync(f)) renameSync(f, join(LOCAL, 'log', `${name}.prev.out`))
   }
@@ -231,6 +241,7 @@ async function up() {
   if (KKT) ensurePki()
   writeFileSync(join(LOCAL, 'system.toml'), systemToml())
   const kktSecret = randomBytes(16).toString('hex')
+  const talkSecret = randomBytes(16).toString('hex')
   const base = `http://127.0.0.1:${PORT.hub}/media`
   const procs = []
   const start = (name, command, args, opts = {}) => {
@@ -262,7 +273,8 @@ async function up() {
     }
     start('app', process.execPath, [join(ROOT, 'server', 'server.mjs'), ...(HTTPS ? ['--https'] : [])], {
       env: { OXLENS_BASE: base, PORT: String(PORT.app), OXLENS_DEMO_DIAG_FILE: join(LOCAL, 'log', 'diag.jsonl'), ...(CHAT ? { OXLENS_CHAT_SEED: CHAT_SEED, OXLENS_CHAT_DB: CHAT_DB } : {}),
-        ...(KKT ? { KKT_URL: `http://127.0.0.1:${PORT.referee}`, KKT_TICKET_SECRET: kktSecret } : {}) },
+        ...(KKT ? { KKT_URL: `http://127.0.0.1:${PORT.referee}`, KKT_TICKET_SECRET: kktSecret } : {}),
+        ...(TALK ? { TALK_URL: `http://127.0.0.1:${PORT.talk}`, TALK_TICKET_SECRET: talkSecret } : {}) },
     })
     await waitPort(PORT.app, 'app')
     if (KKT) {
@@ -276,6 +288,20 @@ async function up() {
         await waitPort(PORT.kktAi, 'kkt-ai', 180_000)
       }
     }
+    if (TALK) {
+      start('llm', join(AIDEMO, 'llm.sh'), ['qwen35', String(PORT.llm)], { cwd: AIDEMO })
+      await waitPort(PORT.llm, 'llm', 120_000)
+      // 포트는 모델을 다 올리기 전에 열린다(그동안 503) — /health 가 200 일 때까지
+      const llmUntil = Date.now() + 120_000
+      while ((await fetch(`http://127.0.0.1:${PORT.llm}/health`).then((x) => x.status).catch(() => 0)) !== 200) {
+        if (Date.now() > llmUntil) throw new Error('llm 이 120s 안에 모델을 올리지 못했다 — .local/log/llm.out')
+        await new Promise((r) => setTimeout(r, 300))
+      }
+      start('talk', AIDEMO_PY, ['-m', 'agent', '--hub', base, '--port', String(PORT.talk), '--ws-port', String(PORT.talkWs),
+        '--llm', `http://127.0.0.1:${PORT.llm}`, '--bridge', BRIDGE, '--log-dir', join(LOCAL, 'log')],
+        { cwd: TALK_DIR, env: { PYTHONPATH: `${TALK_DIR}:${AIDEMO}`, PYTHONUNBUFFERED: '1', HF_HUB_OFFLINE: '1', TALK_TICKET_SECRET: talkSecret } })
+      await waitPort(PORT.talk, 'talk', 240_000)
+    }
   } catch (e) {
     console.error(`띄우지 못했다 — ${e instanceof Error ? e.message : e}`)
     await shutdown(1)
@@ -285,7 +311,8 @@ async function up() {
   console.log('\n떴다 —')
   console.log(`  hub      ${base}  (sfud 미디어 UDP ${PORT.sfuMedia} · 제어 ${PORT.sfuGrpc} · 봇 유닛 ${PORT.botGrpc})`)
   console.log(`  채팅     ${CHAT ? CHAT_DB : `없음 — ${CHAT_SEED} 가 없다(oxlens-sfu 에서 cargo build -p oxhubd --bin chat_seed)`}`)
-  console.log(`  쿵쿵따   ${KKT ? `심판 127.0.0.1:${PORT.referee} · HOOK 입구 tls/127.0.0.1:${PORT.hook}${KKT_AI ? ` · AI 서비스 :${PORT.kktAi} · 브리지 ${BRIDGE}` : ' · AI 없음(aidemo venv 또는 브리지가 없다)'}` : '없음 — kkt/.venv 가 없다(python3.12 -m venv kkt/.venv && kkt/.venv/bin/pip install eclipse-zenoh==1.10.1)'}`)
+  console.log(`  AI 대화  ${TALK ? `대화 서비스 127.0.0.1:${PORT.talk} · 브리지 WS :${PORT.talkWs} · LLM :${PORT.llm}` : `없음 — ${TALK_MISSING.join(' · ')} 가 없다(oxlens-labs/aidemo README 「설치」)`}`)
+  console.log(`  쿵쿵따   ${KKT ? `심판 127.0.0.1:${PORT.referee} · HOOK 입구 tls/127.0.0.1:${PORT.hook}${KKT_AI ? ` · AI 서비스 :${PORT.kktAi} · 브리지 ${BRIDGE}` : ' · AI 없음(aidemo venv 또는 브리지가 없다)'}` : (process.argv.includes('--kkt') ? '없음 — kkt/.venv 가 없다(python3.12 -m venv kkt/.venv && kkt/.venv/bin/pip install eclipse-zenoh==1.10.1)' : '보류 — 띄우려면 --kkt')}`)
   for (const l of appLine) console.log(`  ${l.trim()}`)
   console.log(`  로그     ${join(LOCAL, 'log')}/`)
   console.log(`  관측     ${join(SFU, 'target', 'debug', 'oxadmin')} --hub 127.0.0.1:${PORT.hub} --api-key ox_k_ops --api-secret ox_s_ops <명령>`)
@@ -313,7 +340,7 @@ async function down() {
 try {
   if (cmd === 'up') await up()
   else if (cmd === 'down') await down()
-  else { console.error('사용: node scripts/local.mjs up [--https] [--no-build] | down'); process.exit(2) }
+  else { console.error('사용: node scripts/local.mjs up [--https] [--no-build] [--kkt] | down'); process.exit(2) }
 } catch (e) {
   console.error(e instanceof Error ? e.message : String(e))
   process.exit(1)

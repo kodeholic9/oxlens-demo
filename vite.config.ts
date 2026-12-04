@@ -11,7 +11,7 @@ const SITE = resolve(HERE, 'site')
 const SDK = realpathSync(resolve(HERE, 'node_modules/@oxlens/sdk'))
 const APP_SERVER = process.env.OXLENS_DEMO_APP ?? 'http://127.0.0.1:5590'
 
-const PAGES = ['index', 'demo/index', 'demo/echo/index', 'demo/video-echo/index', 'demo/meet/index', 'demo/ptt/index', 'demo/kkt/index', 'play/index']
+const PAGES = ['index', 'demo/index', 'demo/echo/index', 'demo/video-echo/index', 'demo/meet/index', 'demo/ptt/index', 'demo/kkt/index', 'demo/talk/index', 'play/index']
 
 export default defineConfig({
   root: SITE,

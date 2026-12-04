@@ -11,6 +11,9 @@
 // ★쿵쿵따(kkt) — 심판은 앱 쪽 Python 프로세스(kkt/referee · HOOK 입구로 사실 구독 · 권한 ctl · context 202612/20261204a K2 · K15)다. 이 서버는
 //   ①kkt 토큰에 입장 초기 권한(오디오만 · floor_request:false — 차례가 오면 심판이 ctl 로 올린다)을 싣고 ②방 · 사용자에 묶은 표(HMAC)를 같이 내고
 //   ③페이지가 부르는 `/kkt/*` 를 심판으로 중계한다(`/kkt/internal/*` 은 중계하지 않는다 — 심판 ↔ AI 서비스 전용). KKT_URL · KKT_TICKET_SECRET 둘 다 있을 때만.
+// ★AI 대화(talk · context 202612/20261205a) — 방문자마다 일반 방 하나(`talk-<코드>` · 코드는 이 서버가 짓는다). AI 는 대화 서비스(talk/agent)가 그 방에 띄우는
+//   브리지(oxbridge-ai)다. 이 서버는 방 · 토큰 · 표(HMAC)를 내고 `GET /talk/events`(페이지 SSE — 열려 있는 동안 브리지가 산다) 하나만 대화 서비스로 중계한다.
+//   TALK_URL · TALK_TICKET_SECRET 둘 다 있을 때만.
 // --https: 다른 기기(폰)에서 붙는 판 — 브라우저는 https 에서만 마이크 · 카메라를 연다. LAN IP 인증서(mkcert)로 https 를 열고
 //          hub 접속점을 같은 주소 아래로 중계한다. 미디어(RTP)는 sfud 로 곧장 간다.
 //          ★중계는 SDK 가 부르는 경로만 넘긴다 — WS `/ws` 업그레이드 · `GET /rooms` · `GET /rooms/<방>`(재동기) · `POST /rooms/<방>/bot`(봇 명령). 나머지는 404.
@@ -47,10 +50,13 @@ const CERTS = join(HERE, '.certs')
 const KKT_URL = process.env.KKT_URL ? new URL(process.env.KKT_URL) : null
 const KKT_SECRET = process.env.KKT_TICKET_SECRET ?? ''
 const KKT = Boolean(KKT_URL && KKT_SECRET)
+const TALK_URL = process.env.TALK_URL ? new URL(process.env.TALK_URL) : null
+const TALK_SECRET = process.env.TALK_TICKET_SECRET ?? ''
+const TALK = Boolean(TALK_URL && TALK_SECRET)
 // 쿵쿵따 입장 초기 권한(연:SES.http.TOKEN permission) — 오디오만 · 발언 요청은 심판이 차례마다 올린다
 const KKT_PERMISSION = { publish_audio: true, publish_video: false, publish_screen: false, floor_request: false }
 
-const DEMOS = new Set(['echo', 'meet', 'ptt', 'kkt'])
+const DEMOS = new Set(['echo', 'meet', 'ptt', 'kkt', 'talk'])
 // 봇 방 데모 → 봇 종류(연:RULE-ROOM-BOT-METHODS) — 방문자마다 방 하나 · 방 id 는 hub 가 짓는다
 const BOT_ROOM = { echo: 'echo' }
 // 방문자 id — 영문 대문자 + 숫자 3자(페이지가 정해 브라우저에 저장 · site/src/demo/shell.ts)
@@ -61,7 +67,7 @@ const BOT_ROOM_ID = /^[0-9a-f-]{8,64}$/
 // 방 수명(연:ROOM.http.CREATE_ROOM `unused_ttl_secs` · `departure_ttl_secs`) — 안 주면 서버 정책값(상용 기본 = 영구)이다.
 // 나눠 드는 방(음성무전 · 화상회의)은 초대받은 사람이 들어올 틈을 둔다 — 아무도 안 오면 120s, 다 나가면 30s 뒤 거둔다. 봇 방은 수명을 싣지 않는다(hub 가 정한다)
 const SHARED_TTL = { unused_ttl_secs: 120, departure_ttl_secs: 30 }
-const ROOM_TTL = { ptt: SHARED_TTL, meet: SHARED_TTL, kkt: SHARED_TTL }
+const ROOM_TTL = { ptt: SHARED_TTL, meet: SHARED_TTL, kkt: SHARED_TTL, talk: SHARED_TTL }
 // 옛 주소 — 영상 에코는 에코(음성 · 영상)로 합쳤다(20261129)
 const MOVED = { '/demo/video-echo': '/demo/echo/', '/demo/video-echo/': '/demo/echo/', '/demo/video-echo/index.html': '/demo/echo/' }
 
@@ -149,6 +155,31 @@ function kktTicket(roomId, userId) {
   return createHmac('sha256', KKT_SECRET).update(`${roomId}\n${userId}`).digest('hex').slice(0, 32)
 }
 
+// 대화 서비스 표 — 같은 꼴(talk/agent 가 확인한다)
+function talkTicket(roomId, userId) {
+  return createHmac('sha256', TALK_SECRET).update(`${roomId}\n${userId}`).digest('hex').slice(0, 32)
+}
+
+// AI 대화 — 방문자마다 방 하나(코드는 이 서버가 짓는다) · 재발급은 받은 코드 그대로 토큰만
+async function issueTalk(req, res, body) {
+  if (!TALK) return json(res, 503, { error: 'talk' })
+  const { userId } = body
+  let { code } = body
+  if (body.refresh === true) {
+    if (typeof code !== 'string' || !CODE.test(code)) return json(res, 400, { error: 'code' })
+  } else {
+    code = randomBytes(5).toString('hex')
+  }
+  const roomId = `talk-${code}`
+  try {
+    const token = await tokenFor(userId)
+    if (body.refresh !== true) await createRoom(roomId, token, ROOM_TTL.talk)
+    return json(res, 200, { token, base: baseFor(req), roomId, code, talk: { ticket: talkTicket(roomId, userId) }, ...(DIAG_FILE ? { diag: true } : {}) })
+  } catch (e) {
+    return json(res, 502, { error: String(e instanceof Error ? e.message : e) })
+  }
+}
+
 async function issue(req, res) {
   let body
   try { body = await readJson(req) } catch { return json(res, 400, { error: 'body' }) }
@@ -156,6 +187,7 @@ async function issue(req, res) {
   let { code } = body
   if (typeof demo !== 'string' || !DEMOS.has(demo)) return json(res, 400, { error: 'demo' })
   if (typeof userId !== 'string' || !USER_ID.test(userId)) return json(res, 400, { error: 'userId' })
+  if (demo === 'talk') return issueTalk(req, res, body)
   const botKind = BOT_ROOM[demo]
   // 봇 방의 토큰 재발급(tokenRequired)은 hub 가 지은 방 id 를 코드로 돌려받는다 — 방은 그대로 두고 토큰만 낸다(토큰은 방에 매이지 않는다)
   if (botKind && body.refresh === true) {
@@ -342,6 +374,19 @@ function proxyKkt(req, res, url) {
   req.pipe(up)
 }
 
+// AI 대화 서비스 중계 — 페이지 SSE 하나만(GET /talk/events) · 그대로 흘린다
+function proxyTalk(req, res, url) {
+  if (!TALK || req.method !== 'GET' || url.pathname !== '/talk/events') return notFound(res)
+  const up = request({ host: TALK_URL.hostname, port: Number(TALK_URL.port || 80), method: 'GET', path: url.pathname + url.search }, (r) => {
+    res.writeHead(r.statusCode ?? 502, r.headers)
+    res.flushHeaders?.()
+    r.pipe(res)
+  })
+  up.on('error', (e) => { if (!res.headersSent) json(res, 502, { error: `talk ${e.message}` }); else res.end() })
+  res.on('close', () => up.destroy())
+  up.end()
+}
+
 let caCert = null
 
 async function handle(req, res) {
@@ -362,6 +407,7 @@ async function handle(req, res) {
     return diag(req, res)
   }
   if (url.pathname.startsWith('/kkt/')) return proxyKkt(req, res, url)
+  if (url.pathname.startsWith('/talk/')) return proxyTalk(req, res, url)
   if (url.pathname === '/token') {
     if (req.method !== 'POST') { res.writeHead(405); return res.end() }
     return issue(req, res)

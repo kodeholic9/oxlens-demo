@@ -1,0 +1,23 @@
+/* author: kodeholic (powered by Claude) */
+/* AI 대화 — 에코 꼴(.echo · .echo-state · .ptt-big · .echo-figs) 위에 주고받은 글 줄만 더한다. */
+
+.talk .echo-state[data-view="speaking"] { color: var(--good); }
+.talk .echo-state[data-view="thinking"], .talk .echo-state[data-view="busy"] { color: var(--warn); }
+.ptt-big[data-view="speaking"] { background: var(--good); opacity: 1; }
+.ptt-big[data-view="thinking"], .ptt-big[data-view="busy"] { background: var(--warn); }
+
+.talk-lines {
+  display: grid; gap: 8px;
+  margin: 12px 0; padding: 0; list-style: none;
+  max-height: 46vh; overflow-y: auto;
+  text-align: left;
+}
+.talk-line { display: grid; grid-template-columns: 2.6rem 1fr; gap: 2px 8px; padding: 8px 10px; border-radius: 10px; background: var(--bg); border: 1px solid var(--line); }
+.talk-line.ai { background: color-mix(in srgb, var(--accent) 12%, var(--surface)); border-color: color-mix(in srgb, var(--accent) 45%, var(--line)); }
+.talk-line.cancelled .talk-text { opacity: 0.6; }
+.talk-who { font-weight: 700; color: var(--muted); font-size: 0.85rem; padding-top: 2px; }
+.talk-line.ai .talk-who { color: var(--accent); }
+.talk-text { overflow-wrap: anywhere; }
+.talk-line small { grid-column: 2; font-size: 0.75rem; }
+.talk-empty { margin: 12px 0; }
+.talk-disclose { font-size: 0.8rem; margin-top: 8px; }
