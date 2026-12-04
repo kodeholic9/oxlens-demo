@@ -113,6 +113,24 @@ npm run check:echo
 - 기준 — 하나라도 넘으면 종료 코드 1: 길이(RTP 시각 범위) 차 ≤ 20ms · 프레임 수 같음(처음 · 끝 잘림 없음) · 되울림 안 seq 끊김 0 · RTP 시각 역행 · 제자리 0 · 빈 프레임(페이로드 0 바이트) 0 · 쉼(seq 는 이어지고 RTP 시각만 > 40ms 뛴 곳 = DTX)은 보낸 쪽 쉼과 하나씩 맞음(수 같음 · 쉼마다 차 ≤ 20ms) · 콘솔 오류 0. 연속 음 재료인데 보낸 쪽에 쉼이 있으면 재료가 틀린 것으로 실패.
 - 보낸 쪽은 변환이 인코더 출력을 다 보므로 DTX 동안의 0 바이트 프레임(망에 안 나감)은 뺀다.
 
+## 쿵쿵따(`/demo/kkt/` · `npm run check:kkt`)
+
+KBS 「공포의 쿵쿵따」 꼴의 「낱말 + 쿵쿵따」 네 박자 끝말잇기다(설계 context `202612/20261204a` · 진행 `20261204b`). 코어(서버 · SDK) 소스는 건드리지 않고 확장 영역만 쓴다.
+
+| 조각 | 위치 | 하는 일 |
+|---|---|---|
+| 심판(3rd) | `kkt/referee/` · `kkt/.venv`(eclipse-zenoh 1.10.1) | HOOK 입구(zenoh · mTLS)로 입퇴장 · 발언권 사실 구독, 차례마다 `floor_request` 권한 ctl, 박자 시계 · 판정(사전 · 끝말 · 글자 수 · 두음법칙 · ASR 근사), 화면용 SSE, 방마다 브리지 띄우기 |
+| AI 서비스 | `kkt/ai/` · `../oxlens-labs/aidemo/.venv` | 브리지 이음매 WS — 사람 턴 받아쓰기(Qwen3-ASR 0.6B) → 심판 · AI 차례에 사전에서 낱말을 골라 말하기(Supertonic 3 — 합성 음성임을 화면에 밝힌다) |
+| 브리지 | `../oxlens-sdk-peer/target/debug/oxbridge-ai` | 방마다 하나(심판이 띄우고 내림) |
+| 사전 | `kkt/data/words.tsv` | 표준국어대사전 표제어 두 · 세 글자 명사 17만 9천(`kkt/tools/build_words.py`) · 둘째 칸 친숙도(`kkt/tools/rank_words.py`) |
+| 페이지 | `site/src/demo/kkt.ts` · `kkt.css` | 반원 좌석(사람마다 색 방석) · 지휘봉 · 북(WebAudio · 심판 시각 맞춤) · 낱말 칸 줄 · 제 마디 자동 누름/놓음 |
+
+- `npm run local` 이 `kkt/.venv` 가 있으면 심판을, aidemo venv · 브리지까지 있으면 AI 서비스도 띄운다. 처음 한 번: `python3.12 -m venv kkt/.venv && kkt/.venv/bin/pip install eclipse-zenoh==1.10.1`. 사전 원본(`kkt/data/raw/kr_korean.csv`)은 git 밖 — 다시 지을 때만 필요하다.
+- 시험 PKI(CA · hub · `ox_k_kkt`)는 `.local/pki/` 에 openssl 로 짓는다(있으면 그대로).
+- 심판 판정 시험: `kkt/.venv/bin/python -m unittest discover -s kkt/tests`.
+- `npm run check:kkt` — 브라우저 둘(1280 · 375)의 마이크를 WebAudio 로 바꿔 끼우고 맥 `say -v Yuna` 로 지은 낱말을 제 마디에 흘린다. ①사람 둘 — 셋째 마디까지 잇고 BBB 가 일부러 끝말을 어기면 chain 으로 걸리는지 · 다음 판을 BBB 가 여는지 ②사람 둘 + AI — 여섯 마디가 이어지는지 · 가로 넘침 0 · 콘솔 오류 0. `-- --shots <폴더>` 로 장면 사진.
+- 로그: `.local/log/kkt-referee.out`(판정 · ctl · 사실 · 브리지 — JSON 줄) · `kkt-ai.out`(받아쓰기 · AI 낱말) · `kkt-bridge-<방>.out`.
+
 ## 영상 칸 확인(`npm run check:tiles`)
 
 로컬 한 벌이 떠 있는 상태에서 돈다(주소는 `.local/log/app.out` · 다른 주소는 `-- --app <URL>`). 보내는 쪽 영상은 세로 720×1280 캔버스(폰 대신), 판정은 받는 브라우저의 칸에서 한다.

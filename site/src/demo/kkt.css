@@ -1,0 +1,152 @@
+/* author: kodeholic (powered by Claude) */
+/* 쿵쿵따 — 반원 좌석(사람마다 고정 색 방석 · 원본 1기 색 차례) · 가운데 아래 축에서 지휘봉이 차례인 사람을 가리킨다 · 아래 낱말 칸 줄(원본 자막 꼴). */
+
+.kkt {
+  --r: min(34vw, 170px);
+  --blue: #5b8cff; --red: #ef5b5b; --yellow: #f2c94c; --green: #46c37b; --pink: #f28cc0;
+  --purple: #a27bf0; --orange: #f08a3c; --teal: #3bd0d3; --silver: #c3cad6;
+  margin: 12px 0 16px;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--surface);
+}
+.kkt-blue { --seat: var(--blue); } .kkt-red { --seat: var(--red); } .kkt-yellow { --seat: var(--yellow); }
+.kkt-green { --seat: var(--green); } .kkt-pink { --seat: var(--pink); } .kkt-purple { --seat: var(--purple); }
+.kkt-orange { --seat: var(--orange); } .kkt-teal { --seat: var(--teal); } .kkt-silver { --seat: var(--silver); }
+
+.kkt-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.kkt-round { margin: 0; color: var(--muted); font-size: 0.85rem; }
+.kkt-sound { font-size: 0.85rem; padding: 4px 10px; }
+
+/* 무대 — 축(pivot)은 가운데 아래 */
+.kkt-stage {
+  position: relative;
+  height: calc(var(--r) + 74px);
+  margin: 8px auto 0;
+  max-width: 460px;
+  overflow: hidden;
+}
+.kkt-seat {
+  position: absolute;
+  left: 50%;
+  bottom: 22px;
+  width: 0; height: 0;
+  transform: rotate(var(--a)) translateY(calc(-1 * var(--r))) rotate(calc(-1 * var(--a)));
+}
+.kkt-cushion {
+  position: absolute;
+  left: -30px; top: -26px;
+  width: 60px; height: 52px;
+  border-radius: 50% / 46%;
+  background: radial-gradient(ellipse at 50% 35%, color-mix(in srgb, var(--seat) 80%, white) 0%, var(--seat) 55%, color-mix(in srgb, var(--seat) 60%, black) 100%);
+  box-shadow: 0 6px 0 color-mix(in srgb, var(--seat) 45%, black), 0 8px 14px rgba(0, 0, 0, 0.45);
+  display: grid; place-items: center;
+  color: #10131a;
+  transition: transform 0.15s;
+}
+.kkt-cushion strong { font-family: var(--mono); font-size: 0.95rem; letter-spacing: 0.04em; }
+.kkt-seat.me .kkt-cushion { outline: 3px solid var(--ink); outline-offset: 3px; }
+.kkt-seat.gone .kkt-cushion { opacity: 0.35; filter: grayscale(0.8); }
+.kkt-seat.turn .kkt-cushion { transform: translateY(-6px) scale(1.08); }
+.kkt-seat.talking .kkt-cushion::after {
+  content: ''; position: absolute; inset: -8px; border-radius: 50%;
+  border: 3px solid var(--seat); animation: kkt-ring 0.9s ease-out infinite;
+}
+.kkt-pen { position: absolute; left: 18px; top: -34px; color: var(--bad); font-weight: 800; font-size: 0.85rem; }
+
+/* 지휘봉 — 축에서 차례인 사람 쪽으로 돈다 · 4박 「따」에 툭 */
+.kkt-stick {
+  position: absolute;
+  left: 50%; bottom: 22px;
+  width: 6px;
+  height: calc(var(--r) - 40px);
+  margin-left: -3px;
+  border-radius: 3px;
+  background: linear-gradient(#f4e3c1, #b8874a);
+  transform-origin: 50% 100%;
+  transform: rotate(var(--a, 0deg));
+  transition: transform 0.24s cubic-bezier(0.3, 1.5, 0.5, 1), opacity 0.2s;
+  box-shadow: 0 0 10px rgba(0, 0, 0, 0.4);
+}
+.kkt-stick.idle { opacity: 0.35; }
+.kkt-stick-tip {
+  position: absolute; left: 50%; top: -9px;
+  width: 18px; height: 18px; margin-left: -9px;
+  border-radius: 50%;
+  background: var(--brand);
+  box-shadow: 0 0 12px var(--brand);
+  transition: transform 0.08s;
+}
+.kkt-stick.tap .kkt-stick-tip { transform: translateY(-6px) scale(1.35); }
+.kkt-pivot {
+  position: absolute; left: 50%; bottom: 12px;
+  width: 22px; height: 22px; margin-left: -11px;
+  border-radius: 50%;
+  background: #6b5131;
+  box-shadow: inset 0 -3px 0 rgba(0, 0, 0, 0.35);
+}
+
+/* 걸림 — 큰 글자 · 물벼락 */
+.kkt-out {
+  position: absolute; inset: 0;
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px;
+  background: rgba(16, 18, 22, 0.72);
+  text-align: center;
+  animation: kkt-pop 0.25s ease-out;
+}
+.kkt-out strong { font-size: 3rem; line-height: 1; color: var(--bad); text-shadow: 0 4px 0 #6d1f17; letter-spacing: 0.05em; }
+.kkt-out span { font-weight: 700; }
+.kkt-out small { color: var(--muted); }
+.kkt-seat.splash .kkt-cushion::before {
+  content: ''; position: absolute; left: -14px; right: -14px; top: -70px; height: 70px;
+  background: repeating-linear-gradient(90deg, transparent 0 8px, rgba(110, 180, 255, 0.85) 8px 11px);
+  animation: kkt-splash 0.9s ease-in forwards;
+}
+
+/* 가운데 글 · 박 */
+.kkt-center { text-align: center; }
+.kkt-chant { margin: 4px 0 0; min-height: 2.2rem; font-size: 1.6rem; font-weight: 800; color: var(--brand); }
+.kkt-need { margin: 0; min-height: 1.4rem; color: var(--muted); }
+.kkt-beats { display: flex; justify-content: center; gap: 8px; margin: 6px 0 2px; }
+.kkt-beat {
+  min-width: 44px; padding: 2px 6px; border-radius: 999px;
+  border: 1px solid var(--line); color: var(--muted); font-size: 0.85rem;
+}
+.kkt-beat.on { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); }
+
+.kkt-turn { margin: 8px 0; text-align: center; font-size: 1.15rem; font-weight: 700; min-height: 1.6rem; }
+.kkt-turn.mine { color: var(--good); animation: kkt-blink 0.75s steps(2) infinite; }
+
+/* 낱말 칸 줄 */
+.kkt-chain-box { overflow-x: auto; padding: 4px 0 8px; }
+.kkt-chain { display: flex; gap: 6px; margin: 0; padding: 0; list-style: none; width: max-content; }
+.kkt-tile {
+  display: flex; flex-direction: column; align-items: center;
+  padding: 6px 10px; border-radius: 8px;
+  background: color-mix(in srgb, var(--seat) 22%, var(--surface));
+  border: 2px solid var(--seat);
+}
+.kkt-tile strong { font-size: 1.1rem; }
+.kkt-tile small { color: var(--muted); font-size: 0.7rem; }
+.kkt-tile.bad { border-style: dashed; opacity: 0.85; }
+.kkt-tile.bad strong { text-decoration: line-through; text-decoration-color: var(--bad); }
+
+/* 로비 */
+.kkt-lobby { display: grid; gap: 8px; margin-top: 8px; }
+.kkt-field { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.kkt-field select { min-width: 0; flex: 0 1 60%; }
+.kkt-check { justify-content: flex-start; }
+.kkt-check input { width: 20px; height: 20px; flex: 0 0 auto; margin: 0; }
+.kkt-how { margin-top: 12px; color: var(--muted); font-size: 0.9rem; }
+.kkt-how summary { cursor: pointer; color: var(--ink); }
+
+@keyframes kkt-ring { from { transform: scale(0.9); opacity: 1; } to { transform: scale(1.35); opacity: 0; } }
+@keyframes kkt-pop { from { transform: scale(1.2); opacity: 0; } to { transform: scale(1); opacity: 1; } }
+@keyframes kkt-splash { from { transform: translateY(-40px); opacity: 1; } to { transform: translateY(60px); opacity: 0; } }
+@keyframes kkt-blink { 50% { opacity: 0.55; } }
+
+@media (prefers-reduced-motion: reduce) {
+  .kkt-stick, .kkt-cushion { transition: none; }
+  .kkt-turn.mine, .kkt-seat.talking .kkt-cushion::after { animation: none; }
+}

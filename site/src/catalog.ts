@@ -17,7 +17,7 @@ export const DEMOS: readonly Demo[] = [
   { id: 'echo', title: 'Echo (voice · video)', line: 'Hold the talk button and speak — your voice comes right back. Turn on the camera to watch your own video return through the SFU, next to its simulcast layers.', room: 'visitor' },
   { id: 'ptt', title: 'Push-to-talk', line: 'Push-to-talk voice · full/half duplex switch · video on and off', room: 'shared' },
   { id: 'meet', title: 'Video meeting', line: 'Simulcast video meeting · chat', room: 'shared' },
-  { id: 'kkt', title: 'Kung-kung-tta', line: 'Word-chain rhythm game with an AI player', room: 'shared', soon: true },
+  { id: 'kkt', title: 'Kung-kung-tta', line: 'Korean word-chain on a beat — your turn is the floor, an app-server referee judges through OxLENS hooks, and an AI player joins through the bridge', room: 'shared' },
 ]
 
 export interface Game {

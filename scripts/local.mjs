@@ -7,7 +7,11 @@
 // 포트는 2층 시험(oxe2epy · hub 1974~1976)과 겹치지 않게 1984 판을 기본으로 둔다. 설정 파일 · 로그는 .local/ 에 둔다(git 밖) · 직전 실행 로그는 *.prev.out.
 // 채팅(화상회의): hub 의 채팅 저장소를 .local/data/chat.db(sqlite)로 켜고, 공간은 앱 서버가 서버의 개발 · 시험 도구 chat_seed 로 만든다
 // (공간 관리 입구가 아직 없다 — server/server.mjs 머리). chat_seed 가 없으면 채팅 없이 띄운다.
+// 쿵쿵따(context 202612/20261204a K16): 심판(kkt/referee · kkt/.venv) 과 AI 서비스(kkt/ai · oxlens-labs/aidemo/.venv)도 띄운다.
+//   심판은 HOOK 입구(zenoh · mTLS)로 붙는 3rd 계정 ox_k_kkt 다 — 시스템 파일에 그 계정 · [hook] 입구를 넣고 시험 PKI 를 .local/pki 에 openssl 로 짓는다.
+//   브리지(oxbridge-ai)는 심판이 방마다 띄운다. kkt/.venv 가 없으면 쿵쿵따 없이 띄운다 · aidemo venv 나 브리지가 없으면 심판만(받아쓰기 · AI 없음).
 import { spawn, spawnSync } from 'node:child_process'
+import { randomBytes } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { connect } from 'node:net'
 import { dirname, join, resolve } from 'node:path'
@@ -20,6 +24,17 @@ const PIDS = join(LOCAL, 'pids.json')
 const CHAT_SEED = join(SFU, 'target', 'debug', 'chat_seed')
 const CHAT_DB = `sqlite:${join(LOCAL, 'data', 'chat.db')}`
 const CHAT = existsSync(CHAT_SEED)
+const KKT_DIR = join(ROOT, 'kkt')
+const KKT_PY = join(KKT_DIR, '.venv', 'bin', 'python')
+const AIDEMO = resolve(process.env.OXLENS_AIDEMO_DIR ?? join(ROOT, '..', 'oxlens-labs', 'aidemo'))
+const AIDEMO_PY = join(AIDEMO, '.venv', 'bin', 'python')
+const BRIDGE = resolve(process.env.OXLENS_BRIDGE ?? join(ROOT, '..', 'oxlens-sdk-peer', 'target', 'debug', 'oxbridge-ai'))
+const KKT = existsSync(KKT_PY)
+const KKT_AI = KKT && existsSync(AIDEMO_PY) && existsSync(BRIDGE)
+const PKI = join(LOCAL, 'pki')
+const BUS_NS = 'oxdemolocal'
+const KKT_ACCOUNT = 'ox_k_kkt'
+const KKT_FACTS = ['participant_joined', 'participant_left', 'room_closed', 'floor_granted', 'floor_released', 'floor_revoked', 'permission_changed']
 
 const env = (k, d) => Number(process.env[k] ?? d)
 const PORT = {
@@ -29,6 +44,9 @@ const PORT = {
   botGrpc: env('LOCAL_BOT_GRPC_PORT', 50291),
   bus: env('LOCAL_BUS_PORT', 7491),
   app: env('PORT', 5590),
+  hook: env('LOCAL_HOOK_PORT', 7591),
+  referee: env('LOCAL_KKT_PORT', 5591),
+  kktAi: env('LOCAL_KKT_AI_PORT', 8766),
 }
 
 const [cmd = 'up', ...rest] = process.argv.slice(2)
@@ -79,6 +97,28 @@ function run(label, command, args, cwd) {
   if (r.status !== 0) throw new Error(`${label} 실패(종료 코드 ${r.status})`)
 }
 
+// 시험 PKI — CA · hub 서버(SAN 127.0.0.1 · localhost) · 3rd 클라이언트(CN = 계정 키). oxlens-sfu dev/gen_pki.sh 와 같은 꼴 · 있으면 다시 짓지 않는다
+function ensurePki() {
+  if (existsSync(join(PKI, `${KKT_ACCOUNT}.pem`))) return
+  mkdirSync(PKI, { recursive: true })
+  const sh = `set -euo pipefail
+cd "${PKI}"
+ec() { openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 -out "$1" 2>/dev/null; }
+ec ca.key
+openssl req -x509 -new -key ca.key -out ca.pem -days 3650 -subj "/CN=oxlens demo local zenoh ca" -addext "basicConstraints=critical,CA:TRUE" -addext "keyUsage=critical,keyCertSign,cRLSign" 2>/dev/null
+leaf() {
+  ec "$1.key"
+  openssl req -new -key "$1.key" -out "$1.csr" -subj "/CN=$2" 2>/dev/null
+  openssl x509 -req -in "$1.csr" -CA ca.pem -CAkey ca.key -CAcreateserial -out "$1.pem" -days 3650 -extfile <(printf '%b' "$3") 2>/dev/null
+  rm -f "$1.csr"
+}
+leaf hub hub 'basicConstraints=CA:FALSE\nkeyUsage=critical,digitalSignature\nextendedKeyUsage=serverAuth\nsubjectAltName=IP:127.0.0.1,DNS:localhost'
+leaf ${KKT_ACCOUNT} ${KKT_ACCOUNT} 'basicConstraints=CA:FALSE\nkeyUsage=critical,digitalSignature\nextendedKeyUsage=clientAuth'
+rm -f ca.srl`
+  const r = spawnSync('bash', ['-c', sh], { stdio: 'inherit' })
+  if (r.status !== 0) throw new Error('시험 PKI 를 짓지 못했다(openssl)')
+}
+
 function systemToml() {
   const sfud = join(SFU, 'target', 'debug', 'oxsfud')
   const policy = join(SFU, 'policy.toml')
@@ -117,7 +157,17 @@ participant_types = []
 hidden_allowed = false
 ops_allowed = true
 hook_allowed = false
-
+${KKT ? `
+[[hub.auth.api_keys]]
+key = "${KKT_ACCOUNT}"
+secret = "ox_s_kkt"
+name = "kkt-referee"
+participant_types = []
+hidden_allowed = false
+ops_allowed = false
+hook_allowed = true
+facts = [${KKT_FACTS.map((f) => `"${f}"`).join(', ')}]
+` : ''}
 [[unit]]
 id = "demo-local"
 kind = "process"
@@ -141,8 +191,14 @@ root = "${join(LOCAL, 'data')}"
 [bus]
 listen = ["tcp/127.0.0.1:${PORT.bus}"]
 connect = []
-namespace = "oxdemolocal"
-${CHAT ? `
+namespace = "${BUS_NS}"
+${KKT ? `
+[hook]
+zenoh_listen = "tls/127.0.0.1:${PORT.hook}"
+zenoh_cert = "${join(PKI, 'hub.pem')}"
+zenoh_key = "${join(PKI, 'hub.key')}"
+zenoh_ca = "${join(PKI, 'ca.pem')}"
+` : ''}${CHAT ? `
 [chat]
 db = "${CHAT_DB}"
 ` : ''}`
@@ -167,12 +223,14 @@ async function up() {
 
   mkdirSync(join(LOCAL, 'log'), { recursive: true })
   // 앞 실행의 로그는 .prev 로 하나 남긴다 — 다시 띄워도 직전 판(예: 부장님 확인 판)의 근거가 지워지지 않게
-  for (const name of ['hub', 'app']) {
+  for (const name of ['hub', 'app', 'kkt-referee', 'kkt-ai']) {
     const f = join(LOCAL, 'log', `${name}.out`)
     if (existsSync(f)) renameSync(f, join(LOCAL, 'log', `${name}.prev.out`))
   }
   mkdirSync(join(LOCAL, 'data'), { recursive: true })
+  if (KKT) ensurePki()
   writeFileSync(join(LOCAL, 'system.toml'), systemToml())
+  const kktSecret = randomBytes(16).toString('hex')
   const base = `http://127.0.0.1:${PORT.hub}/media`
   const procs = []
   const start = (name, command, args, opts = {}) => {
@@ -203,9 +261,21 @@ async function up() {
       await new Promise((r2) => setTimeout(r2, 300))
     }
     start('app', process.execPath, [join(ROOT, 'server', 'server.mjs'), ...(HTTPS ? ['--https'] : [])], {
-      env: { OXLENS_BASE: base, PORT: String(PORT.app), OXLENS_DEMO_DIAG_FILE: join(LOCAL, 'log', 'diag.jsonl'), ...(CHAT ? { OXLENS_CHAT_SEED: CHAT_SEED, OXLENS_CHAT_DB: CHAT_DB } : {}) },
+      env: { OXLENS_BASE: base, PORT: String(PORT.app), OXLENS_DEMO_DIAG_FILE: join(LOCAL, 'log', 'diag.jsonl'), ...(CHAT ? { OXLENS_CHAT_SEED: CHAT_SEED, OXLENS_CHAT_DB: CHAT_DB } : {}),
+        ...(KKT ? { KKT_URL: `http://127.0.0.1:${PORT.referee}`, KKT_TICKET_SECRET: kktSecret } : {}) },
     })
     await waitPort(PORT.app, 'app')
+    if (KKT) {
+      start('kkt-referee', KKT_PY, ['-m', 'referee', '--hub', base, '--zenoh', `tls/127.0.0.1:${PORT.hook}`, '--ns', BUS_NS, '--account', KKT_ACCOUNT,
+        '--pki', PKI, '--port', String(PORT.referee), '--log-dir', join(LOCAL, 'log'), '--ai-url', `ws://127.0.0.1:${PORT.kktAi}/agent`,
+        ...(KKT_AI ? ['--bridge', BRIDGE] : [])], { cwd: KKT_DIR, env: { KKT_TICKET_SECRET: kktSecret, PYTHONUNBUFFERED: '1' } })
+      await waitPort(PORT.referee, 'kkt-referee')
+      if (KKT_AI) {
+        start('kkt-ai', AIDEMO_PY, ['-m', 'ai', '--port', String(PORT.kktAi), '--referee', `http://127.0.0.1:${PORT.referee}`],
+          { cwd: KKT_DIR, env: { PYTHONPATH: `${KKT_DIR}:${AIDEMO}`, PYTHONUNBUFFERED: '1', HF_HUB_OFFLINE: '1' } })
+        await waitPort(PORT.kktAi, 'kkt-ai', 180_000)
+      }
+    }
   } catch (e) {
     console.error(`띄우지 못했다 — ${e instanceof Error ? e.message : e}`)
     await shutdown(1)
@@ -215,6 +285,7 @@ async function up() {
   console.log('\n떴다 —')
   console.log(`  hub      ${base}  (sfud 미디어 UDP ${PORT.sfuMedia} · 제어 ${PORT.sfuGrpc} · 봇 유닛 ${PORT.botGrpc})`)
   console.log(`  채팅     ${CHAT ? CHAT_DB : `없음 — ${CHAT_SEED} 가 없다(oxlens-sfu 에서 cargo build -p oxhubd --bin chat_seed)`}`)
+  console.log(`  쿵쿵따   ${KKT ? `심판 127.0.0.1:${PORT.referee} · HOOK 입구 tls/127.0.0.1:${PORT.hook}${KKT_AI ? ` · AI 서비스 :${PORT.kktAi} · 브리지 ${BRIDGE}` : ' · AI 없음(aidemo venv 또는 브리지가 없다)'}` : '없음 — kkt/.venv 가 없다(python3.12 -m venv kkt/.venv && kkt/.venv/bin/pip install eclipse-zenoh==1.10.1)'}`)
   for (const l of appLine) console.log(`  ${l.trim()}`)
   console.log(`  로그     ${join(LOCAL, 'log')}/`)
   console.log(`  관측     ${join(SFU, 'target', 'debug', 'oxadmin')} --hub 127.0.0.1:${PORT.hub} --api-key ox_k_ops --api-secret ox_s_ops <명령>`)

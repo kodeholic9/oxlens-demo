@@ -3,3 +3,7 @@ build/
 server/.certs/
 .DS_Store
 .local/
+kkt/.venv/
+kkt/data/raw/
+__pycache__/
+.pytest_cache/

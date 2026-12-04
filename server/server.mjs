@@ -8,12 +8,15 @@
 // ★채팅(화상회의) — 채팅 공간을 만드는 관리 입구가 서버에 아직 없다(연:CAND-CHAT-SPACE-ADMIN). 그래서 서버의 개발 · 시험 도구 chat_seed 로
 //   방 id 의 공간(space_id = room_id)을 만들고 들어오는 사람을 멤버로 넣는다(sdk-web examples/web/server.mjs 와 같은 길). OXLENS_CHAT_SEED ·
 //   OXLENS_CHAT_DB 둘 다 있을 때만 하고(hub 시스템 파일 [chat] db 가 같은 sqlite: 파일이어야 한다 · memory: 는 도구가 못 닿는다), 없으면 채팅 없이 연다.
+// ★쿵쿵따(kkt) — 심판은 앱 쪽 Python 프로세스(kkt/referee · HOOK 입구로 사실 구독 · 권한 ctl · context 202612/20261204a K2 · K15)다. 이 서버는
+//   ①kkt 토큰에 입장 초기 권한(오디오만 · floor_request:false — 차례가 오면 심판이 ctl 로 올린다)을 싣고 ②방 · 사용자에 묶은 표(HMAC)를 같이 내고
+//   ③페이지가 부르는 `/kkt/*` 를 심판으로 중계한다(`/kkt/internal/*` 은 중계하지 않는다 — 심판 ↔ AI 서비스 전용). KKT_URL · KKT_TICKET_SECRET 둘 다 있을 때만.
 // --https: 다른 기기(폰)에서 붙는 판 — 브라우저는 https 에서만 마이크 · 카메라를 연다. LAN IP 인증서(mkcert)로 https 를 열고
 //          hub 접속점을 같은 주소 아래로 중계한다. 미디어(RTP)는 sfud 로 곧장 간다.
 //          ★중계는 SDK 가 부르는 경로만 넘긴다 — WS `/ws` 업그레이드 · `GET /rooms` · `GET /rooms/<방>`(재동기) · `POST /rooms/<방>/bot`(봇 명령). 나머지는 404.
 //          hub 는 loopback 요청을 인증 없이 통과시키고 중계된 요청은 전부 loopback 에서 가므로, 접두 밑을 통째 넘기면 운영 API(`/admin`)가 망에 열린다.
 import { execFile, execFileSync } from 'node:child_process'
-import { randomBytes } from 'node:crypto'
+import { createHmac, randomBytes } from 'node:crypto'
 import dgram from 'node:dgram'
 import { existsSync, mkdirSync, readFileSync } from 'node:fs'
 import { appendFile, readFile, stat } from 'node:fs/promises'
@@ -41,6 +44,11 @@ const HTTPS = process.argv.includes('--https')
 const HUB = new URL(BASE)
 const HUB_PATH = HUB.pathname.replace(/\/+$/, '')
 const CERTS = join(HERE, '.certs')
+const KKT_URL = process.env.KKT_URL ? new URL(process.env.KKT_URL) : null
+const KKT_SECRET = process.env.KKT_TICKET_SECRET ?? ''
+const KKT = Boolean(KKT_URL && KKT_SECRET)
+// 쿵쿵따 입장 초기 권한(연:SES.http.TOKEN permission) — 오디오만 · 발언 요청은 심판이 차례마다 올린다
+const KKT_PERMISSION = { publish_audio: true, publish_video: false, publish_screen: false, floor_request: false }
 
 const DEMOS = new Set(['echo', 'meet', 'ptt', 'kkt'])
 // 봇 방 데모 → 봇 종류(연:RULE-ROOM-BOT-METHODS) — 방문자마다 방 하나 · 방 id 는 hub 가 짓는다
@@ -63,10 +71,10 @@ const MIME = {
   '.woff2': 'font/woff2', '.txt': 'text/plain; charset=utf-8',
 }
 
-async function tokenFor(userId) {
+async function tokenFor(userId, claims = {}) {
   const r = await fetch(`${BASE}/auth/token`, {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ api_key: API_KEY, api_secret: API_SECRET, user_id: userId }),
+    body: JSON.stringify({ api_key: API_KEY, api_secret: API_SECRET, user_id: userId, ...claims }),
   })
   if (!r.ok) throw new Error(`auth/token ${r.status}`)
   return (await r.json()).token
@@ -136,6 +144,11 @@ async function seedChat(spaceId, userId) {
   }
 }
 
+// 심판 표 — 페이지가 심판 SSE · 명령에 싣는다(남의 이름으로 시작 · 설정을 못 누르게). 심판(kkt/referee)이 같은 식으로 확인한다
+function kktTicket(roomId, userId) {
+  return createHmac('sha256', KKT_SECRET).update(`${roomId}\n${userId}`).digest('hex').slice(0, 32)
+}
+
 async function issue(req, res) {
   let body
   try { body = await readJson(req) } catch { return json(res, 400, { error: 'body' }) }
@@ -157,7 +170,8 @@ async function issue(req, res) {
   const { codec } = body
   if (codec !== undefined && !Object.hasOwn(VIDEO_CODEC, codec)) return json(res, 400, { error: 'codec' })
   try {
-    const token = await tokenFor(userId)
+    if (demo === 'kkt' && !KKT) return json(res, 503, { error: 'kkt' })
+    const token = await tokenFor(userId, demo === 'kkt' ? { permission: KKT_PERMISSION } : {})
     if (botKind) {
       const roomId = await createBotRoom(botKind, token, mediaCodecsFor(demo, null, codec))
       return json(res, 200, { token, base: baseFor(req), roomId, code: roomId, ...(DIAG_FILE ? { diag: true } : {}) })
@@ -165,7 +179,8 @@ async function issue(req, res) {
     const roomId = `${demo}-${code}`
     await createRoom(roomId, token, ROOM_TTL[demo], mediaCodecsFor(demo, code, codec))
     const chat = CHAT && CHAT_DEMOS.has(demo) ? await seedChat(roomId, userId) : false
-    return json(res, 200, { token, base: baseFor(req), roomId, code, ...(chat ? { chat } : {}), ...(DIAG_FILE ? { diag: true } : {}) })
+    const kkt = demo === 'kkt' ? { kkt: { ticket: kktTicket(roomId, userId) } } : {}
+    return json(res, 200, { token, base: baseFor(req), roomId, code, ...kkt, ...(chat ? { chat } : {}), ...(DIAG_FILE ? { diag: true } : {}) })
   } catch (e) {
     return json(res, 502, { error: String(e instanceof Error ? e.message : e) })
   }
@@ -311,6 +326,22 @@ function proxyUpgrade(req, socket, head) {
   socket.on('error', closeBoth)
 }
 
+// 쿵쿵따 심판 중계 — 공개 셋만(GET /kkt/time · GET /kkt/events · POST /kkt/cmd). SSE 는 그대로 흘린다
+function proxyKkt(req, res, url) {
+  const ok = (req.method === 'GET' && (url.pathname === '/kkt/time' || url.pathname === '/kkt/events')) || (req.method === 'POST' && url.pathname === '/kkt/cmd')
+  if (!KKT || !ok) return notFound(res)
+  const headers = { 'Content-Type': req.headers['content-type'] ?? 'application/json' }
+  if (req.headers['content-length']) headers['Content-Length'] = req.headers['content-length']
+  const up = request({ host: KKT_URL.hostname, port: Number(KKT_URL.port || 80), method: req.method, path: url.pathname + url.search, headers }, (r) => {
+    res.writeHead(r.statusCode ?? 502, r.headers)
+    res.flushHeaders?.()
+    r.pipe(res)
+  })
+  up.on('error', (e) => { if (!res.headersSent) json(res, 502, { error: `referee ${e.message}` }); else res.end() })
+  res.on('close', () => up.destroy())
+  req.pipe(up)
+}
+
 let caCert = null
 
 async function handle(req, res) {
@@ -330,6 +361,7 @@ async function handle(req, res) {
     if (req.method !== 'POST') { res.writeHead(405); return res.end() }
     return diag(req, res)
   }
+  if (url.pathname.startsWith('/kkt/')) return proxyKkt(req, res, url)
   if (url.pathname === '/token') {
     if (req.method !== 'POST') { res.writeHead(405); return res.end() }
     return issue(req, res)

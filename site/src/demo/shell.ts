@@ -1,7 +1,7 @@
 // author: kodeholic (powered by Claude)
 // 데모 페이지 공통 틀 — 들어가기(토큰 · 방) · 방 입장 · 나가기 · 성능 계기판. 데모마다의 기능은 이 틀 위에 얹는다.
 // 토큰은 앱 서버(POST /token)가 발급하고 방 id 도 앱 서버가 짓는다 — 페이지는 API 비밀을 모른다(연:RULE-TRN-HTTP-AUTH-TWO).
-import { createClient, OxLensError, type OxLensClient, type Participant, type Room, type SessionState } from '@oxlens/sdk'
+import { createClient, OxLensError, type ClientOptions, type OxLensClient, type Participant, type Room, type SessionState } from '@oxlens/sdk'
 import { DEMOS, type Demo, type DemoId } from '../catalog'
 import { el, mountChrome } from '../chrome'
 import { Dash, type DashKind } from '../dash/dash'
@@ -35,6 +35,8 @@ export interface Ticket {
   readonly chat?: boolean
   /** 로컬 판 실기 진단을 켰는가(앱 서버 OXLENS_DEMO_DIAG=1) — 켜면 오디오 계측을 POST /diag 로 보낸다 */
   readonly diag?: boolean
+  /** 쿵쿵따 심판 표(앱 서버가 방 · 사용자에 묶어 낸 HMAC) — 심판 SSE · 명령에 싣는다(server/server.mjs kktTicket) */
+  readonly kkt?: { readonly ticket: string }
 }
 
 /** 들어간 방 위에 데모마다의 기능을 얹는 재료 — 돌려준 함수는 나갈 때 부른다 */
@@ -64,6 +66,8 @@ export interface DemoHooks {
    * 서버가 그 줄을 내려 영상이 끊긴다(202612/20261201a 영상 멈춤 · 선례 202611/20261129a ⑤ 영상 에코 수신 클라이언트 adaptiveStream: false)
    */
   adaptiveStream?: boolean
+  /** 데모가 고르는 클라이언트 옵션 — 쿵쿵따는 마이크를 식히지 않고(micColdAfterMs) 마디 끝에 곧바로 놓는다(pttTailMs) */
+  client?: Pick<ClientOptions, 'micColdAfterMs' | 'pttTailMs'>
 }
 
 /** 화면에 그대로 보일 문구를 든 오류 */
@@ -113,6 +117,7 @@ async function ticket(demo: DemoId, userId: string, code: string | null, refresh
   return {
     token: String(b['token']), base: String(b['base']), roomId: String(b['roomId']), code: String(b['code']),
     ...(b['chat'] === true ? { chat: true } : {}), ...(b['diag'] === true ? { diag: true } : {}),
+    ...(typeof (b['kkt'] as { ticket?: unknown } | undefined)?.ticket === 'string' ? { kkt: { ticket: (b['kkt'] as { ticket: string }).ticket } } : {}),
   }
 }
 
@@ -250,6 +255,7 @@ export function mountDemo(id: DemoId, hooks: DemoHooks): void {
     const c = createClient({
       base: t.base, token: t.token, statsIntervalMs: STATS_INTERVAL_MS,
       ...(hooks.adaptiveStream === undefined ? {} : { adaptiveStream: hooks.adaptiveStream }),
+      ...(hooks.client ?? {}),
       ...(ab ? { opusFmtpDefault: { usedtx: ab.dtx ? 1 : 0, useinbandfec: 1 }, frameTap: ab.frameTap } : {}),
     })
     client = c
