@@ -98,6 +98,18 @@ async function turn(p, text, i) {
   return { fails, t: t && { ...t, tailOk }, ai: ai?.text ?? '' }
 }
 
+/** 먼저 인사 — 방문자가 들면 AI 가 화제를 권하며 먼저 말한다(20261205a 실기 3회차) · 끝나 다시 내 차례가 될 때까지 */
+async function greeting(p) {
+  const ok = await p.page.waitForFunction(() => {
+    const t = window.__talk
+    const ai = t.lines.filter((l) => l.who === 'ai')
+    return ai.length > 0 && ai[0].text && t.view === 'idle' ? true : null
+  }, null, { timeout: 20000, polling: 100 }).then(() => true).catch(() => false)
+  const g = await p.page.evaluate(() => window.__talk.lines.find((l) => l.who === 'ai')?.text ?? '')
+  console.log(`  ${p.name} greeted 「${g || '∅'}」`)
+  return ok && g ? [] : [`${p.name}: no greeting from the AI within 20 s`]
+}
+
 async function health() {
   return fetch(`${TALK}/talk/health`).then((r) => r.json()).catch(() => null)
 }
@@ -123,6 +135,7 @@ try {
   console.log('① AAA — three turns')
   const a = await enter(browser, 'AAA', { width: 1280, height: 900 })
   await a.page.waitForFunction(() => window.__talk.view === 'idle', null, { timeout: 40000 }).catch(() => fails.push('AAA: the AI did not join within 40 s'))
+  fails.push(...await greeting(a))
   await shot(a, 'ready')
   for (const [i, text] of A_LINES.entries()) {
     const r = await turn(a, text, i)
@@ -146,7 +159,8 @@ try {
   const handed = await b.page.waitForFunction(() => window.__talk.view === 'idle', null, { timeout: 40000 }).then(() => true).catch(() => false)
   console.log(`  AAA left → BBB's turn after ${handed ? Date.now() - tLeave : '—'} ms (includes the 10 s grace for AAA's page to come back)`)
   if (!handed) fails.push(`BBB: did not get the AI after AAA left — view ${await view(b)}`)
-  else for (const [i, text] of B_LINES.entries()) { const r = await turn(b, text, i); fails.push(...r.fails); if (r.t) turns.push(r.t) }
+  else fails.push(...await greeting(b))
+  if (handed) for (const [i, text] of B_LINES.entries()) { const r = await turn(b, text, i); fails.push(...r.fails); if (r.t) turns.push(r.t) }
   await shot(b, 'talk')
 
   console.log('③ cleanup — BBB leaves')

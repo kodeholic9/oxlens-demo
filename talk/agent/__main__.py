@@ -19,6 +19,7 @@ import argparse
 import asyncio
 import hashlib
 import hmac
+import itertools
 import json
 import os
 import re
@@ -29,20 +30,20 @@ import time
 import urllib.request
 import wave
 from concurrent.futures import ThreadPoolExecutor
+from difflib import SequenceMatcher
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 import numpy as np
 import websockets
 from aidemo.asr import resample
-from aidemo.bench import llm_stream
 from aidemo.brain import Brain, Timing
 
 ROOM_PREFIX = "talk-"
 PERSONA = ("너는 OxLENS 다. 실시간 음성과 영상을 중계하는 미디어 서버이고, 지금 방문자와 네 무전 방에서 직접 이야기하고 있다. "
            "1인칭으로 말한다. 예를 들어 OxLENS 는 서버다 가 아니라 저는 서버예요 라고 말한다. 방문자는 무전 버튼을 탭해서 한 번씩 말한다. "
-           "한국어 해요체로 한두 문장, 짧고 친근하게 답한다. 목록 · 기호 · 이모지 · 한자는 쓰지 않는다. "
-           "모르는 것은 모른다고 말한다. 날씨 · 뉴스 · 지금 시각 같은 실시간 정보는 알 수 없으니 지어내지 말고 모른다고 한다. 이 대화에서 앞서 오간 말은 기억하고 그대로 답한다.\n\n"
+           "한국어 해요체로 짧고 친근하게, 두 문장을 넘지 않게 답한다. 목록 · 기호 · 이모지 · 한자는 쓰지 않는다. "
+           "앞에서 한 답을 그대로 되풀이하지 않는다. 같은 것을 다시 물으면 다른 말로 짧게 답하거나 무엇이 더 궁금한지 묻는다. 이 대화에서 앞서 오간 말은 기억한다.\n\n"
            + Path(__file__).with_name("about_ko.md").read_text(encoding="utf-8"))  # 너 = OxLENS(20261205a 페르소나 절) · 사실은 소개 자료(공개 README · 학습 문서에서 추림)
 HISTORY_MAX = 24             # 이력이 이만큼 넘으면 앞을 잘라 HISTORY_KEEP 개로(A/B AB1 — 한 칸씩 밀면 프롬프트 앞부분이 바뀌어 llama-server 접두 캐시를 못 쓴다)
 HISTORY_KEEP = 12
@@ -53,6 +54,28 @@ MIN_VOICED_FRAMES = 5          # 20ms 틀 중 소리가 있는 틀이 이만큼(
 VOICED_RMS = 0.01              # 약 -40 dBFS
 LEAD_KEEP_S = 0.05            # 답 문장 앞 무음을 잘라낼 때 소리 시작 앞에 남기는 길이(여린 첫소리 보호)
 SENTENCE_GAP_S = 0.15         # 둘째 문장부터 앞에 두는 쉼
+MAX_TOKENS = 90               # 답 길이 상한(두 문장 남짓) — 상한에 걸려 끊긴 끝 조각은 말하지 않는다
+SAMPLING = {"temperature": 0.7, "top_p": 0.8, "top_k": 20, "presence_penalty": 1.5}  # 반복 억제 A/B(실기 29턴 + 22문항 × 2): 앞 답과 0.7 이상 닮은 답 11 → 5 · 첫 구 p50 +60 ms
+RETRY_SAMPLING = {"temperature": 0.9, "presence_penalty": 2.0}  # 첫 조각이 앞 답과 같으면 이 값으로 한 번 다시 짓는다
+DUP_RATIO = 0.85              # 첫 조각이 최근 답 첫 조각과 이만큼 닮으면 같은 답으로 본다
+DUP_LOOKBACK = 4              # 최근 답 몇 개와 견주나
+GREETING = "안녕하세요, 저는 OxLENS 예요. 무전 발언권, 여러 방 동시 듣기, AI 연결 중에 뭐부터 이야기해 볼까요?"
+GREET_DELAY_S = 1.5           # 방문자가 방에 든 뒤 이만큼 기다렸다 인사한다(받는 길이 설 틈)
+TOPICS = [  # 먼저 꺼낼 화제(차례대로) — (설명, 다뤘다고 볼 낱말)
+    ("무전 녹음과 발언 기록", ("녹음", "기록", "채팅")),
+    ("연결이 끊겨도 소리가 이어지는 까닭", ("끊", "복구")),
+    ("화상회의 기능", ("화상", "시뮬캐스트", "화질")),
+    ("AI 가 규격서를 보고 저를 짓는 방식", ("규격", "만들", "만든", "TLA", "개발")),
+    ("서버를 여러 대로 늘리는 방법", ("분산", "여러 대", "확장", "늘리")),
+    ("무전에서 말할 차례를 제가 정하는 방식", ("발언권", "차례", "선점", "대기")),
+    ("여러 무전 방을 한꺼번에 듣는 것", ("여러 방", "동시에", "채널")),
+    ("AI 가 무전 방에 참가자로 들어오는 방식", ("에이전트", "브리지", "참가자")),
+]
+SUGGEST_FORMS = ["{d} 이야기도 해 볼까요?", "혹시 {d}도 궁금하세요?", "다음으로 {d} 이야기해 드릴까요?"]
+SUGGEST_EVERY = 5             # 제안 없이 이만큼 턴이 지나면 하나 권한다(답이 SUGGEST_MIN_REPLY 자 넘을 때만 — 끝말잇기 같은 짧은 주고받기는 끊지 않는다)
+SUGGEST_MIN_REPLY = 15
+SUGGEST_GAP = 2               # 제안 사이 최소 턴
+_ACK = re.compile(r"^(응|어|네|예|그래|그렇구나|알겠|좋아|오케이|음|아하|맞아|고마워|ㅇㅋ)")
 
 
 def now_ms() -> int:
@@ -86,28 +109,54 @@ def trim(history: list[dict]) -> None:
         del history[:-HISTORY_KEEP]
 
 
+_JUNK = re.compile("[\u4e00-\u9fff\U0001F000-\U0001FAFF\u2600-\u27BF\uFE0F]")  # 한자 · 이모지 — 지시해도 4B 가 섞는다(TTS 가 이상하게 읽음)
 _CLAUSE = re.compile(r"[,.?!。](\s|$)")
 _SENT = re.compile(r"[.?!。](\s|$)")
 FIRST_PIECE_MIN = 6           # 첫 조각을 쉼표에서 끊을 때 최소 글자 수
 
 
+def llm_stream(url: str, messages: list[dict], sampling: dict | None = None, max_tokens: int = MAX_TOKENS):
+    """llama-server /v1/chat/completions 흘려 받기 — 글 조각을 내고, 길이 상한에 걸려 끝났으면 마지막에 None 을 낸다."""
+    body = {"messages": messages, "stream": True, "max_tokens": max_tokens, **SAMPLING, **(sampling or {}),
+            "chat_template_kwargs": {"enable_thinking": False}}
+    req = urllib.request.Request(f"{url}/v1/chat/completions", data=json.dumps(body).encode(), headers={"Content-Type": "application/json"})
+    with urllib.request.urlopen(req, timeout=60) as r:
+        for line in r:
+            line = line.strip()
+            if not line.startswith(b"data:") or line[5:].strip() == b"[DONE]":
+                continue
+            ch = (json.loads(line[5:]).get("choices") or [{}])[0]
+            delta = (ch.get("delta") or {}).get("content") or ""
+            if delta:
+                yield delta
+            if ch.get("finish_reason") == "length":
+                yield None
+
+
 def pieces(chunks) -> "Iterator[str]":
     """흘러오는 LLM 글을 TTS 조각으로 — 첫 조각만 첫 쉼표(또는 문장 끝)에서, 그 뒤는 문장 끝에서 끊는다.
     Supertonic 은 조각을 통째로 합성해 합성 시간이 길이에 비례한다 — 첫 조각을 짧게 해 첫 음성을 당긴다(A/B 20261205a AB2)."""
-    buf, first = "", True
+    buf, first, cut = "", True, False
     for c in chunks:
+        if c is None:
+            cut = True
+            break
         buf += c
         while True:
             pat = _CLAUSE if first else _SENT
             m = next((x for x in pat.finditer(buf) if not first or x.start() + 1 >= FIRST_PIECE_MIN), None)
             if not m:
                 break
-            piece, buf = buf[: m.start() + 1].strip(), buf[m.end():]
+            piece, buf = clean(buf[: m.start() + 1]), buf[m.end():]
             if piece:
                 first = False
                 yield piece
-    if buf.strip():
-        yield buf.strip()
+    if clean(buf) and (not cut or first):
+        yield clean(buf)
+
+
+def clean(s: str) -> str:
+    return " ".join(_JUNK.sub("", s).split())
 
 
 _PARTICLE = r"(?: +(?=(?:은|는|이|가|을|를|의|에|에서|에는|로|으로|와|과|도|만|랑|이랑|예요|이에요|입니다|이죠|라고|이라고)(?![가-힣])))?"
@@ -122,23 +171,50 @@ def readable(s: str) -> str:
     return s
 
 
-def speak(brain: Brain, history: list[dict], out_rate: int, timing: Timing, cancelled):
-    """aidemo Brain.speak 와 같은 일 — 끊는 곳만 pieces() 로(첫 조각 쉼표)."""
+def first_piece(text: str) -> str:
+    return next(pieces([text]), "")
+
+
+def speak(brain: Brain, history: list[dict], out_rate: int, timing: Timing, cancelled, avoid: list[str] = (), tail=None):
+    """aidemo Brain.speak 와 같은 일 — 끊는 곳만 pieces() 로(첫 조각 쉼표).
+    첫 조각이 최근 답 첫 조각과 같으면(작은 모델이 제 앞 답을 베낌 — 실기 3회차) 버리고 RETRY_SAMPLING 으로 한 번 다시 짓는다.
+    tail(지은 답) 이 글을 내면 답 끝에 덧붙여 말한다(화제 제안)."""
     msgs = [{"role": "system", "content": PERSONA}, *history]
-    for s in pieces(llm_stream(brain.llm_url, msgs)):
+    for attempt in (0, 1):
+        gen = pieces(llm_stream(brain.llm_url, msgs, RETRY_SAMPLING if attempt else None))
+        head = next(gen, None)
+        if head is None:
+            return
+        same = max((SequenceMatcher(None, head, a).ratio() for a in avoid), default=0.0)
+        if attempt == 0 and same >= DUP_RATIO:
+            gen.close()
+            log(ev="dup_retry", text=head, ratio=round(same, 2))
+            continue
+        break
+    said = []
+    for s in itertools.chain([head], gen):
         if cancelled():
             return
-        if timing.llm_first_sentence_ms is None:
-            timing.llm_first_sentence_ms = timing.mark()
-        yield s, None
-        t_tts = time.perf_counter()
-        for pcm, rate in brain.tts.stream(readable(s)):
-            if cancelled():
-                return
-            if timing.tts_first_ms is None:
-                timing.tts_first_ms = round((time.perf_counter() - t_tts) * 1000, 1)
-                timing.first_audio_ms = timing.mark()
-            yield "", resample(pcm, rate, out_rate)
+        said.append(s)
+        yield from say(brain, s, out_rate, timing, cancelled)
+    extra = tail(" ".join(said)) if tail else None
+    if extra and not cancelled():
+        yield from say(brain, extra, out_rate, timing, cancelled)
+
+
+def say(brain: Brain, s: str, out_rate: int, timing: Timing, cancelled):
+    """조각 하나 — 글을 먼저 내고(화면) 소리를 흘린다(TTS 에는 읽기 치환을 거친 글)."""
+    if timing.llm_first_sentence_ms is None:
+        timing.llm_first_sentence_ms = timing.mark()
+    yield s, None
+    t_tts = time.perf_counter()
+    for pcm, rate in brain.tts.stream(readable(s)):
+        if cancelled():
+            return
+        if timing.tts_first_ms is None:
+            timing.tts_first_ms = round((time.perf_counter() - t_tts) * 1000, 1)
+            timing.first_audio_ms = timing.mark()
+        yield "", resample(pcm, rate, out_rate)
 
 
 def voiced_at(x: np.ndarray, rate: int) -> int | None:
@@ -171,6 +247,10 @@ class Room:
         self.history: list[dict] = []
         self.transcript: list[dict] = []
         self.state = "idle"
+        self.greeted = False
+        self.covered: set[int] = set()
+        self.suggested: set[int] = set()
+        self.since_suggest = 0
 
 
 class Service:
@@ -348,7 +428,10 @@ class Session:
         self.pending: dict[str, str] = {}
         self.reply_n = 0
         self.cancel: set[str] = set()
+        self.cleared: set[str] = set()
         self.busy = False
+        self.greet_rid: str | None = None
+        self.greet_live = False
 
     async def send(self, ev: dict) -> None:
         await self.ws.send(json.dumps(ev, ensure_ascii=False))
@@ -377,7 +460,11 @@ class Session:
             self.room.session = self
             log(ev="bridge_ws", room=rid, agent=(ev.get("agent") or {}).get("user_id"), rate=self.rate, resumed=ev.get("resumed"))
             svc.set_state(self.room, "ready")
+            if ev.get("participants"):
+                self.greet_soon()
         elif t == "turn.start":
+            if self.greet_rid and not self.greet_live:
+                self.drop_greeting()
             self.open_turn = ev["turn"]
             self.turn_who[ev["turn"]] = (ev.get("speaker") or {}).get("user_id", "?")
             if self.room and not self.busy:
@@ -391,6 +478,8 @@ class Session:
                 self.cancel.add(ev.get("reply"))
             if self.room and st == "floor_granted":
                 svc.set_state(self.room, "speaking")
+                if ev.get("reply") == self.greet_rid:
+                    self.greet_live = True
             log(ev="reply.state", room=self.room and self.room.id, **{k: v for k, v in ev.items() if k != "type"})
         elif t == "mark":
             said = self.pending.pop(ev["name"], None)
@@ -399,8 +488,65 @@ class Session:
                 trim(self.room.history)
             log(ev="mark", room=self.room and self.room.id, name=ev["name"], status=ev.get("status"))
         elif t in ("gap", "stop", "participant"):
+            if t == "participant" and ev.get("action") == "joined":
+                self.greet_soon()
             if t != "gap":
                 log(ev=t, room=self.room and self.room.id, **{k: v for k, v in ev.items() if k != "type"})
+
+    def greet_soon(self) -> None:
+        """방문자가 들어오면 먼저 인사하며 화제를 권한다(부장님 실기 3회차 「먼저 이런 이야기를 나눠볼까요?」) — 방마다 한 번 · 이력이 비었을 때만."""
+        room = self.room
+        if not room or room.greeted or room.history:
+            return
+        room.greeted = True
+
+        async def go() -> None:
+            await asyncio.sleep(GREET_DELAY_S)
+            if self.room is not room or self.busy or room.history or self.open_turn is not None:
+                return
+            self.busy = True
+            self.greet_rid, self.greet_live = f"r{self.reply_n + 1}", False
+            self.svc.set_state(room, "thinking")
+            try:
+                await self.answer(0, Timing(t0=time.perf_counter()), now_ms(), asyncio.get_running_loop(), fixed=GREETING)
+            finally:
+                self.busy = False
+                self.greet_rid = None
+                if self.room and self.room.state == "speaking":
+                    self.svc.set_state(self.room, "ready")
+        asyncio.create_task(go())
+
+    def drop_greeting(self) -> None:
+        """방문자가 먼저 눌러 말하면 아직 발언권을 못 받은 인사는 거둔다(브리지 clear) — 방문자 말이 먼저다."""
+        rid = self.greet_rid
+        self.cancel.add(rid)
+        self.cleared.add(rid)
+        self.greet_rid = None
+        log(ev="greet_drop", room=self.room and self.room.id, reply=rid)
+        asyncio.create_task(self.send({"type": "clear"}))
+
+    def topic_tail(self, heard: str):
+        """답을 다 지은 뒤 화제 하나를 덧붙일지 — 방문자 말이 맞장구이거나, 답이 모른다였거나, SUGGEST_EVERY 턴 동안 권하지 않았으면."""
+        room = self.room
+
+        def tail(reply: str) -> str | None:
+            for i, (_d, words) in enumerate(TOPICS):
+                if any(w in heard or w in reply for w in words):
+                    room.covered.add(i)
+            room.since_suggest += 1
+            stalled = bool(_ACK.match(heard.strip())) or "몰라" in reply or "모르" in reply
+            due = room.since_suggest >= SUGGEST_EVERY and len(reply) >= SUGGEST_MIN_REPLY
+            if room.since_suggest < SUGGEST_GAP or not (stalled or due):
+                return None
+            todo = [i for i in range(len(TOPICS)) if i not in room.covered and i not in room.suggested]
+            if not todo:
+                return None
+            i = todo[0]
+            room.suggested.add(i)
+            form = SUGGEST_FORMS[len(room.suggested) % len(SUGGEST_FORMS)]
+            room.since_suggest = 0
+            return form.format(d=TOPICS[i][0])
+        return tail
 
     def skip(self, turn: int, why: str, **kw) -> None:
         log(ev="turn_skip", room=self.room and self.room.id, turn=turn, why=why, **kw)
@@ -414,6 +560,10 @@ class Session:
         who = self.turn_who.pop(turn, "?")
         if not self.room:
             return
+        for _ in range(30):
+            if not self.busy:
+                break
+            await asyncio.sleep(0.1)
         if self.busy:
             return self.skip(turn, "busy")
         save_wav(self.svc.a.wav_dir, f"{self.room.id}-t{turn:03d}-in.wav", pcm, self.rate)
@@ -437,24 +587,27 @@ class Session:
             svc.emit(room, {"type": "heard", "turn": turn, "user": who, "text": heard, "asr_ms": tm.asr_ms}, keep=True)
             room.history.append({"role": "user", "content": heard})
             trim(room.history)
-            await self.answer(turn, tm, wall_end, loop)
+            await self.answer(turn, tm, wall_end, loop, tail=self.topic_tail(heard))
         finally:
             self.busy = False
             svc.last_use = time.monotonic()
             if self.room and self.room.state in ("thinking", "speaking"):
                 svc.set_state(self.room, "ready")
 
-    async def answer(self, turn: int, tm: Timing, wall_end: int, loop) -> None:
+    async def answer(self, turn: int, tm: Timing, wall_end: int, loop, fixed: str | None = None, tail=None) -> None:
         svc, room = self.svc, self.room
         self.reply_n += 1
         rid = f"r{self.reply_n}"
         q: asyncio.Queue = asyncio.Queue()
         hist = list(room.history)
+        avoid = [first_piece(h["content"]) for h in hist if h["role"] == "assistant"][-DUP_LOOKBACK:]
         done = object()
 
         def work() -> None:
+            stop = lambda: rid in self.cancel  # noqa: E731
             try:
-                for s, pcm in speak(svc.brain, hist, self.rate, tm, cancelled=lambda: rid in self.cancel):
+                gen = say(svc.brain, fixed, self.rate, tm, stop) if fixed else speak(svc.brain, hist, self.rate, tm, stop, avoid, tail)
+                for s, pcm in gen:
                     loop.call_soon_threadsafe(q.put_nowait, (s, pcm))
             except Exception as e:  # noqa: BLE001 — LLM · TTS 실패는 그 턴만 버린다
                 loop.call_soon_threadsafe(q.put_nowait, ("!", str(e)))
@@ -504,7 +657,7 @@ class Session:
                 first_sent_ms = tm.mark()
         await fut
         save_wav(svc.a.wav_dir, f"{room.id}-t{turn:03d}-{rid}-out.wav", b"".join(sent_pcm), self.rate)
-        if started:
+        if started and rid not in self.cleared:
             self.pending[rid] = " ".join(said)
             await self.send({"type": "mark", "name": rid})
             await self.send({"type": "reply.end", "reply": rid})
