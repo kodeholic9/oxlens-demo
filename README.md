@@ -119,7 +119,7 @@ npm run check:echo
 
 | 조각 | 위치 | 하는 일 |
 |---|---|---|
-| 대화 서비스 | `talk/agent/` · `../oxlens-labs/aidemo/.venv` | 페이지 SSE(`/talk/events` — 열린 동안 그 방에 브리지를 띄우고 닫히면 10초 뒤 내림) · 브리지 이음매 WS(턴 → Qwen3-ASR 0.6B → LLM → Qwen3-TTS `sohee`) · 한 방씩(다른 방은 줄을 선다) |
+| 대화 서비스 | `talk/agent/` · `../oxlens-labs/aidemo/.venv` | 페이지 SSE(`/talk/events` — 열린 동안 그 방에 브리지를 띄우고 닫히면 10초 뒤 내림) · 브리지 이음매 WS(턴 → Qwen3-ASR 0.6B → LLM → Supertonic 3(첫 조각 쉼표 · 문장 앞 무음 잘라냄 · `TALK_TTS=qwen` 이면 Qwen3-TTS) · 진단 판은 턴 · 답 소리를 `.local/talk-wav/` 에) · 한 방씩(다른 방은 줄을 선다) |
 | LLM | aidemo `llm.sh qwen35` → llama.cpp `llama-server` | Qwen3.5-4B Q4_K_M · 한 슬롯 |
 | 브리지 | `../oxlens-sdk-peer/target/debug/oxbridge-ai` | 방마다 하나(계정 `ox_k_bot` · participant_type 2 · 오디오만 · 발언 요청 허용) |
 | 페이지 | `site/src/demo/talk.ts` · `talk.css` | 탭 PTT · 상태 · 주고받은 글 줄 · 지연(허가 · 멈춤 → AI 첫 음성 · 서버 몫 ASR · LLM 첫 문장 · TTS 첫 조각) |

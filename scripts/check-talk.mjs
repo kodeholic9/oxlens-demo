@@ -21,6 +21,8 @@ const APP = arg('--app', 'https://localhost:5590')
 const HEADED = process.argv.includes('--headed')
 const SHOTS = arg('--shots', '')
 const TALK = arg('--talk', 'http://127.0.0.1:5592')
+const TAIL = arg('--tail', '')   // 말끝 보냄 A/B — 페이지 ?tail=<ms>
+const STOP_AFTER = Number(arg('--stop-after', '350'))   // 문장이 끝나고 멈춤을 누르기까지(ms) — 0 이면 끝나는 순간(말끝 잘림 A/B)
 
 const A_LINES = ['안녕하세요. 오늘 서울 날씨 어때요?', '방금 제가 어느 도시 날씨를 물어봤죠?', '고마워요. 좋은 하루 보내세요.']
 const B_LINES = ['안녕하세요. 자기소개 한 문장만 해 주세요.']
@@ -57,7 +59,7 @@ async function enter(browser, name, viewport) {
   const errors = []
   page.on('console', (m) => { if (m.type() === 'error') errors.push(`${name}: ${m.text()}`) })
   page.on('pageerror', (e) => errors.push(`${name}: ${String(e)}`))
-  await page.goto(`${APP}/demo/talk/`)
+  await page.goto(`${APP}/demo/talk/${TAIL ? `?tail=${TAIL}` : ''}`)
   await page.fill('input[name=userId]', name)
   await page.click('button[type=submit]')
   await page.waitForFunction(() => window.__talk && window.__talk.view !== 'preparing', null, { timeout: 15000 })
@@ -71,7 +73,7 @@ async function turn(p, text, i) {
   await p.page.waitForFunction(() => window.__talk.view === 'talking', null, { timeout: 8000 })
   await sleep(150)
   const dur = await p.page.evaluate((b) => window.__mic.play(b), synth(text, i))
-  await sleep(dur * 1000 + 350)
+  await sleep(dur * 1000 + STOP_AFTER)
   await p.page.click('.ptt-big')
   const done = await p.page.waitForFunction((n) => {
     const t = window.__talk
@@ -82,7 +84,9 @@ async function turn(p, text, i) {
   const you = [...s.lines].reverse().find((l) => l.who === 'you')
   const ai = [...s.lines].reverse().find((l) => l.who === 'ai')
   console.log(`  ${p.name} said  「${text}」(${(dur * 1000).toFixed(0)} ms)`)
-  console.log(`      heard 「${you?.text ?? '∅'}」`)
+  const bare = (x) => (x ?? '').replace(/[\s.,?!]/g, '')
+  const tailOk = bare(you?.text).endsWith(bare(text).slice(-2))
+  console.log(`      heard 「${you?.text ?? '∅'}」${tailOk ? '' : ' (last syllables differ)'}`)
   console.log(`      AI    「${ai?.text ?? '∅'}」${ai?.cancelled ? ' (cut off)' : ''}`)
   const t = s.turn
   if (t) console.log(`      grant ${t.grantMs ?? '—'} ms · stop → first AI audio ${t.firstVoiceMs ?? '—'} ms · ASR ${t.timing?.asr_ms ?? '—'} · LLM 1st sentence ${t.timing?.llm_first_sentence_ms ?? '—'} · TTS 1st chunk ${t.timing?.tts_first_ms ?? '—'} ms`)
@@ -91,7 +95,7 @@ async function turn(p, text, i) {
   if (!you?.text) fails.push(`${p.name} turn ${i + 1}: nothing heard`)
   if (!ai?.text || ai.cancelled) fails.push(`${p.name} turn ${i + 1}: AI answer missing or cut off`)
   if (!t?.firstVoiceMs) fails.push(`${p.name} turn ${i + 1}: no AI audio packet reached the page`)
-  return { fails, t, ai: ai?.text ?? '' }
+  return { fails, t: t && { ...t, tailOk }, ai: ai?.text ?? '' }
 }
 
 async function health() {
@@ -164,6 +168,7 @@ stat('stop → first AI audio (page)', turns.map((t) => t.firstVoiceMs).filter((
 stat('ASR (server)', turns.map((t) => t.timing?.asr_ms).filter((x) => typeof x === 'number'))
 stat('LLM first sentence (server)', turns.map((t) => t.timing?.llm_first_sentence_ms).filter((x) => typeof x === 'number'))
 stat('TTS first chunk (server)', turns.map((t) => t.timing?.tts_first_ms).filter((x) => typeof x === 'number'))
+console.log(`  last two syllables heard: ${turns.filter((t) => t.tailOk).length}/${turns.length}${TAIL ? ` (tail ${TAIL} ms)` : ' (tail = page default 150 ms)'}`)
 stat('first audio ready (server)', turns.map((t) => t.timing?.first_audio_ms).filter((x) => typeof x === 'number'))
 if (fails.length) { console.log(`\nFAIL ${fails.length}`); for (const f of fails) console.log(`  - ${f}`); process.exit(1) }
 console.log('\nOK')

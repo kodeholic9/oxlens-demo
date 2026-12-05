@@ -125,7 +125,7 @@ function talk(j: Joined): () => void {
   figs.append(el('dt', '', 'Floor grant'), grantV, el('dt', '', 'Stop → first AI audio'), voiceV,
     el('dt', '', 'Speech recognition'), asrV, el('dt', '', 'LLM first sentence'), llmV, el('dt', '', 'TTS first chunk'), ttsV)
   const note = el('p', 'muted echo-note', 'Stop → first AI audio is measured on this page, from tapping stop to the first packet of the AI voice. The other three are server-side, counted from the end of your turn.')
-  const disclose = el('p', 'muted talk-disclose', 'Korean conversation. The AI voice is synthesized (Qwen3-TTS). What you say is transcribed on this demo server and the text goes to its log.')
+  const disclose = el('p', 'muted talk-disclose', 'Korean conversation. The AI voice is synthesized (Supertonic 3). What you say is transcribed on this demo server and the text goes to its log (local test builds also keep the audio).')
   const err = el('p', 'error')
   err.hidden = true
   box.append(state, btn, sound, chat, empty, figs, note, disclose, err)
@@ -309,4 +309,12 @@ function talk(j: Joined): () => void {
   }
 }
 
-mountDemo('talk', { onJoined: talk, dash: 'ptt' })
+/** 말끝 보냄 — 대화 페이지 기본 150 ms(A/B AB3: SDK 기본 300 보다 첫 음성 약 0.15~0.3초 빠르고, 말 끝나는 순간 멈춰도 끝 음절 16/16 남음) · `?tail=<ms>`(0~1000)로 바꿔 견준다 */
+const TAIL_DEFAULT = 150
+const TAIL = ((): number | null => {
+  const raw = new URLSearchParams(location.search).get('tail')
+  const v = raw === null ? NaN : Number(raw)
+  return Number.isInteger(v) && v >= 0 && v <= 1000 ? v : null
+})()
+
+mountDemo('talk', { onJoined: talk, dash: 'ptt', client: { pttTailMs: TAIL ?? TAIL_DEFAULT } })

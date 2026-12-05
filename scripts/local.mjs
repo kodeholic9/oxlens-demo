@@ -298,7 +298,7 @@ async function up() {
         await new Promise((r) => setTimeout(r, 300))
       }
       start('talk', AIDEMO_PY, ['-m', 'agent', '--hub', base, '--port', String(PORT.talk), '--ws-port', String(PORT.talkWs),
-        '--llm', `http://127.0.0.1:${PORT.llm}`, '--bridge', BRIDGE, '--log-dir', join(LOCAL, 'log')],
+        '--llm', `http://127.0.0.1:${PORT.llm}`, '--bridge', BRIDGE, '--log-dir', join(LOCAL, 'log'), '--wav-dir', join(LOCAL, 'talk-wav'), ...(process.env.TALK_TTS ? ['--tts', process.env.TALK_TTS] : [])],
         { cwd: TALK_DIR, env: { PYTHONPATH: `${TALK_DIR}:${AIDEMO}`, PYTHONUNBUFFERED: '1', HF_HUB_OFFLINE: '1', TALK_TICKET_SECRET: talkSecret } })
       await waitPort(PORT.talk, 'talk', 240_000)
     }
