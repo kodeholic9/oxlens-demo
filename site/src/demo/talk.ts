@@ -115,7 +115,7 @@ function talk(j: Joined): () => void {
   sound.textContent = 'Sound is off. Tap the screen once to turn it on.'
   const chat = el('ol', 'talk-lines')
   chat.setAttribute('aria-live', 'polite')
-  const empty = el('p', 'muted talk-empty', 'Say hello in Korean — for example 「안녕하세요, 오늘 뭐 하세요?」')
+  const empty = el('p', 'muted talk-empty', '「여기는 뭐 하는 곳이야?」 하고 물어보세요.')
   const figs = el('dl', 'echo-figs')
   const grantV = el('dd', 'mono', '—')
   const voiceV = el('dd', 'mono', '—')
