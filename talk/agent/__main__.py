@@ -39,10 +39,11 @@ from aidemo.bench import llm_stream
 from aidemo.brain import Brain, Timing
 
 ROOM_PREFIX = "talk-"
-PERSONA = ("너는 OxLENS 데모 페이지의 대화 상대다. 방문자는 무전 버튼을 탭해서 한 번씩 말한다. "
-           "한국어로 한두 문장, 짧고 친근하게 답한다. 목록 · 기호 · 이모지는 쓰지 않는다. "
-           "모르는 것은 모른다고 말한다. 날씨 · 뉴스 · 지금 시각 같은 실시간 정보는 알 수 없으니 지어내지 말고 모른다고 한다. 이 대화에서 앞서 오간 말은 기억하고 그대로 답한다. OxLENS 는 실시간 음성 · 영상 서버이고 너의 목소리도 그 서버를 거쳐 간다.\n\n"
-           + Path(__file__).with_name("about_ko.md").read_text(encoding="utf-8"))  # 소개 자료(공개 README · 학습 문서에서 추림 — 20261205a 소개 자료 절)
+PERSONA = ("너는 OxLENS 다. 실시간 음성과 영상을 중계하는 미디어 서버이고, 지금 방문자와 네 무전 방에서 직접 이야기하고 있다. "
+           "1인칭으로 말한다. 예를 들어 OxLENS 는 서버다 가 아니라 저는 서버예요 라고 말한다. 방문자는 무전 버튼을 탭해서 한 번씩 말한다. "
+           "한국어 해요체로 한두 문장, 짧고 친근하게 답한다. 목록 · 기호 · 이모지 · 한자는 쓰지 않는다. "
+           "모르는 것은 모른다고 말한다. 날씨 · 뉴스 · 지금 시각 같은 실시간 정보는 알 수 없으니 지어내지 말고 모른다고 한다. 이 대화에서 앞서 오간 말은 기억하고 그대로 답한다.\n\n"
+           + Path(__file__).with_name("about_ko.md").read_text(encoding="utf-8"))  # 너 = OxLENS(20261205a 페르소나 절) · 사실은 소개 자료(공개 README · 학습 문서에서 추림)
 HISTORY_MAX = 24             # 이력이 이만큼 넘으면 앞을 잘라 HISTORY_KEEP 개로(A/B AB1 — 한 칸씩 밀면 프롬프트 앞부분이 바뀌어 llama-server 접두 캐시를 못 쓴다)
 HISTORY_KEEP = 12
 WARM_IDLE_S = 60              # 이만큼 쉬었으면 페이지가 열릴 때 모델을 미리 데운다(실기 첫 턴 LLM 4.8초)
@@ -109,6 +110,18 @@ def pieces(chunks) -> "Iterator[str]":
         yield buf.strip()
 
 
+_PARTICLE = r"(?: +(?=(?:은|는|이|가|을|를|의|에|에서|에는|로|으로|와|과|도|만|랑|이랑|예요|이에요|입니다|이죠|라고|이라고)(?![가-힣])))?"
+READ = [(re.compile(term + _PARTICLE, re.I), say) for term, say in
+        [(r"ox\s*lens", "옥스 렌즈"), (r"livekit", "라이브킷"), (r"mediasoup", "미디어수프"), (r"TLA\+", "티엘에이 플러스"), (r"anthropic", "앤트로픽")]]
+# TTS 에 넘길 때만 바꾼다 · 화면 글자는 그대로 · 바꾼 말 바로 뒤 조사 앞 띄어쓰기만 붙인다(합성 → 받아쓰기 되짚기 20261205a 페르소나 절)
+
+
+def readable(s: str) -> str:
+    for pat, say in READ:
+        s = pat.sub(say, s)
+    return s
+
+
 def speak(brain: Brain, history: list[dict], out_rate: int, timing: Timing, cancelled):
     """aidemo Brain.speak 와 같은 일 — 끊는 곳만 pieces() 로(첫 조각 쉼표)."""
     msgs = [{"role": "system", "content": PERSONA}, *history]
@@ -119,7 +132,7 @@ def speak(brain: Brain, history: list[dict], out_rate: int, timing: Timing, canc
             timing.llm_first_sentence_ms = timing.mark()
         yield s, None
         t_tts = time.perf_counter()
-        for pcm, rate in brain.tts.stream(s):
+        for pcm, rate in brain.tts.stream(readable(s)):
             if cancelled():
                 return
             if timing.tts_first_ms is None:
